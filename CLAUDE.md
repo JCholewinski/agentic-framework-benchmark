@@ -41,6 +41,7 @@ Hipotezy (do weryfikacji):
   3. Przegląd „z grubsza poprawny”: czyta kod względem treści (złożoność vs ograniczenia, przypadki szczególne z treści).
   - `fail` z twardych powodów: błąd na przykładzie, wywrotka, przekroczony czas. Z przeglądu `fail` tylko przy wskazaniu konkretnego problemu (np. O(n²) przy n = 2·10⁵), nie z ogólnych wątpliwości.
   - Świadome ograniczenie: Weryfikator nie wykryje złej odpowiedzi w przypadku brzegowym, gdy program działa, ale liczy źle.
+  - Weryfikator NIE poprawia kodu (decyzja 30.11.2026, jak w TeamBench): opisuje problem, poprawkę robi Wykonawca. Egzekwowane jednakowo we wszystkich konfiguracjach: zakaz w prompcie, schemat werdyktu bez pola na kod, program końcowy zawsze od Wykonawcy; werdykt z kodem w `feedback` liczymy jako naruszenie roli (metryka), bez wycinania (wycinanie działałoby tylko w orkiestracji jawnej).
   - Inspiracja: AgentCoder (arXiv:2312.13010, niezależny projektant testów). Odrzucone: same przykłady z treści (Weryfikator dublowałby Wykonawcę) i własne testy z oczekiwanym wyjściem (ryzyko błędnych wyników, por. Reflexion arXiv:2303.11366, MapCoder ACL 2024).
 - Werdykt `pass` kończy przebieg, `fail` oznacza poprawkę; maksymalnie 3 iteracje.
 - Iteracja = jedno przekazanie kodu Wykonawcy do Weryfikatora. Liczymy ją sami z logów przebiegu, nie z liczników frameworka.
@@ -121,7 +122,8 @@ Microsoft Agent Framework w dwóch trybach to porównanie kontrolne: ten sam fra
   - Każde wywołanie trafia do `ToolLog`: agent, narzędzie, czas, status, werdykty. Błędne argumenty są zapisywane jako `bad_arguments` i dostają komunikat zamiast wyjątku.
 - **Testy:** `uv run pytest` (lokalnie i na instancji, bez GPU i bez zbioru): piaskownica, ocena, narzędzia, proxy z udawanym vLLM. Z prawdziwym modelem: `scripts/check_proxy.py` (nadpisanie samplingu, usage w streamingu, cache, limit zapytań, mini-pętla agenta z naszymi narzędziami na zadaniu `abc388_b`); na instancji (30.11.2026, prawdziwy vLLM) wszystko OK: nadpisanie samplingu, usage w zwykłej odpowiedzi i w streamingu, trafienia cache (0, 1600, 1600 tokenów w kolejnych zapytaniach), limit zapytań (400 `llm_call_limit`); w mini-pętli model rozwiązał `abc388_b` w 3 odpowiedziach z 2 wywołaniami narzędzi (16 s), program przechodzi ukryte testy.
 - **Wspólny interfejs:** każda konfiguracja implementuje `run(task, config) -> RunResult` (kod końcowy, historia werdyktów, liczba iteracji, wywołania narzędzi, błędy). Runner CLI: `--config --tasks --reps`. Wyniki zapisywane jako JSONL.
-- **Prompty ról:** w jednym module, importowane przez wszystkie implementacje.
+- **Prompty ról (USTALONE 30.11.2026: źródło):** w jednym module (`bench/prompts.py`), importowane przez wszystkie implementacje. Nie projektujemy własnych: bierzemy opublikowane i zmieniamy minimalnie, tylko tam, gdzie wymaga tego nasza architektura (każda zmiana opisana w module). Treść zadania i format odpowiedzi: LiveCodeBench (`lcb_runner/prompts/code_generation.py`, MIT; komunikat systemowy i układ Question / Format / Answer). Role: TeamBench (arXiv:2605.07073, dodatek F.2, CC BY 4.0; Planner / Executor / Verifier = Koordynator / Wykonawca / Weryfikator). Zmiany: Wykonawca widzi pełną treść; Weryfikator ma narzędzia i robi nasze trzy sprawdzenia; werdykt w JSON zamiast `attestation.json`. Prompty zamrożone przed pilotażem, bez strojenia; w pilotażu poprawiamy najwyżej format (z zapisem zmiany). Lista zmian względem oryginału (P1–P2, E1–E6, V1–V5) jest w docstringu `bench/prompts.py`.
+- **Werdykt i program końcowy (`bench/parsing.py`):** werdykt `{"verdict": "pass" | "fail", "feedback": "..."}`; format `ok` (sam poprawny JSON), `repaired` (dało się odczytać, ale z odstępstwem: blok ```json, tekst wokół, wielkie litery, brak `feedback`; liczony jako błąd formatu) albo `invalid` (brak werdyktu; błąd formatu, orkiestracja traktuje jak `fail`). `has_code`: kod w `feedback` (naruszenie roli). Program Wykonawcy = ostatni blok ``` w jego odpowiedzi.
 - **Konfiguracje delegowane:** w CrewAI i MAF magentic rolę Koordynatora pełni menedżer frameworka. Do decyzji: wbudowany menedżer czy własny z naszym promptem. Limit 3 iteracji egzekwować ustawieniami frameworka (maks. liczba iteracji / rund); sprawdzić w dokumentacji.
 - **Połączenie z vLLM:** LangGraph przez `ChatOpenAI(base_url=...)`, CrewAI przez LLM z prefiksem `openai/` i `base_url`, MAF przez klienta OpenAI z `base_url`, ADK przez `LiteLlm`. API frameworków szybko się zmienia, więc sprawdzać aktualną dokumentację i przypiąć wersje.
 
@@ -135,7 +137,8 @@ Microsoft Agent Framework w dwóch trybach to porównanie kontrolne: ten sam fra
         sandbox.py        # uruchamianie kodu (+ sandbox_harness.py: proces potomny)
         grader.py         # porównanie wyjścia, run_tests i ocena na ukrytych testach
         tools.py          # narzędzia agentów run_python, run_tests
-        prompts.py        # wspólne prompty ról
+        prompts.py        # wspólne prompty ról (LiveCodeBench + TeamBench)
+        parsing.py        # werdykt Weryfikatora, program z odpowiedzi Wykonawcy
         proxy.py          # logowanie tokenów i czasu przed vLLM, sampling, limit zapytań
         runner.py         # CLI
       tests/              # pytest (bez GPU)
