@@ -1,0 +1,69 @@
+{
+  "dataset": "livecodebench/code_generation_lite",
+  "revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+  "data_file": "test6.jsonl",
+  "seed": 2026,
+  "per_cell": 1,
+  "tasks": [
+    {
+      "question_id": "abc388_b",
+      "title": "Heavy Snake",
+      "platform": "atcoder",
+      "difficulty": "easy",
+      "test_type": "stdin",
+      "contest_date": "2025-01-11T00:00:00",
+      "n_public": 2,
+      "n_private": 40
+    },
+    {
+      "question_id": "3773",
+      "title": "minimum-pair-removal-to-sort-array-i",
+      "platform": "leetcode",
+      "difficulty": "easy",
+      "test_type": "functional",
+      "contest_date": "2025-04-05T19:30:00",
+      "n_public": 2,
+      "n_private": 31
+    },
+    {
+      "question_id": "abc398_b",
+      "title": "Full House 3",
+      "platform": "atcoder",
+      "difficulty": "medium",
+      "test_type": "stdin",
+      "contest_date": "2025-03-22T00:00:00",
+      "n_public": 4,
+      "n_private": 40
+    },
+    {
+      "question_id": "3776",
+      "title": "find-minimum-cost-to-remove-array-elements",
+      "platform": "leetcode",
+      "difficulty": "medium",
+      "test_type": "functional",
+      "contest_date": "2025-03-01T06:30:00",
+      "n_public": 2,
+      "n_private": 40
+    },
+    {
+      "question_id": "arc191_d",
+      "title": "Moving Pieces on Graph",
+      "platform": "atcoder",
+      "difficulty": "hard",
+      "test_type": "stdin",
+      "contest_date": "2025-01-26T00:00:00",
+      "n_public": 3,
+      "n_private": 40
+    },
+    {
+      "question_id": "3696",
+      "title": "count-substrings-divisible-by-last-digit",
+      "platform": "leetcode",
+      "difficulty": "hard",
+      "test_type": "functional",
+      "contest_date": "2025-02-08T18:30:00",
+      "n_public": 3,
+      "n_private": 40
+    }
+  ]
+}

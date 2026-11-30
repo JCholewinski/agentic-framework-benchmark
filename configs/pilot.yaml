@@ -1,10 +1,10 @@
 # Konfiguracja pilotażu. Wszystko uruchamiamy na instancji Vast.ai.
-# Wartości oznaczone TODO ustalamy w kroku 2 (vLLM) albo w trakcie pilotażu.
+# Wartości oznaczone TODO ustalamy w trakcie pilotażu.
 
 model:
   # Nazwa, pod którą vLLM serwuje model (--served-model-name); tej nazwy używają frameworki.
   served_name: qwen3.8-27b
-  # Kwantyzacja W4A16 (AWQ + GPTQ, compressed-tensors) przygotowana pod vLLM; działa na RTX 4090 (Ada).
+  # Kwantyzacja W4A16 (AWQ + GPTQ, compressed-tensors) przygotowana pod vLLM; działa na RTX 3090 (Ampere).
   # Brak oficjalnej 4-bitowej wersji od Qwen; NVFP4 odpada (natywnie tylko Blackwell).
   hf_repo: RedHatAI/Qwen3.8-27B-INT4
   # Na razie wyłączone; ostateczna decyzja po pilotażu. Wymuszane po stronie serwera
@@ -43,18 +43,33 @@ endpoints:
   proxy_port: 8101
   api_key: EMPTY               # vLLM nie wymaga klucza, ale klienci OpenAI chcą jakąś wartość
 
+proxy:
+  # Proxy (bench/proxy.py) w każdym zapytaniu nadpisuje sampling wartościami z sekcji `generation`
+  # (seed: seed przebiegu z runnera), liczy tokeny i czas, pilnuje limits.max_llm_calls.
+  log_bodies: true              # pełne zapytania i odpowiedzi w logu (pilotaż: analiza promptów frameworków)
+  upstream_timeout_s: 900       # limit czasu jednego zapytania do vLLM
+  log_dir: results/proxy        # <run_id>.jsonl, jeden wiersz na zapytanie
+
 limits:
   max_iterations: 3             # iteracja = jedno przekazanie kodu Wykonawcy do Weryfikatora
   run_timeout_s: 600            # limit czasu przebiegu (rozważamy 300 s)
   max_llm_calls: 60             # twardy limit zapytań do modelu na przebieg; TODO: dobrać w pilotażu
 
 sandbox:
-  exec_timeout_s: 10            # limit czasu jednego uruchomienia programu (run_python / pojedynczy test)
+  exec_timeout_s: 10            # limit czasu run_python (osobno dla programu i dla generatora wejścia)
+  test_timeout_s: 6             # limit czasu na jeden test (run_tests i ocena); 6 s jak w ewaluacji LiveCodeBench
   memory_limit_mb: 1024
   max_output_chars: 4000        # ile wyjścia programu oddajemy agentowi
+  max_file_mb: 64               # limit rozmiaru pliku zapisywanego przez program (w tym wyjścia)
 
 tasks:
   file: data/pilot_tasks.json   # ID zadań pilotażowych (krok 3)
+  # LiveCodeBench, plik najnowszego wydania (release_v6: 175 zadań, 01-04.2025, AtCoder + LeetCode,
+  # bez Codeforces). Rewizja przypięta, żeby zbiór się nie zmienił w trakcie badania.
+  dataset: livecodebench/code_generation_lite
+  revision: 0fe84c3912ea0c4d4a78037083943e8f0c4dd505
+  data_file: test6.jsonl        # ~134 MB
+  cache_dir: data/cache         # poza repo (.gitignore)
 
 output:
   results_dir: results

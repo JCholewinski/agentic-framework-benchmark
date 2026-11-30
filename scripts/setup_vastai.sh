@@ -25,4 +25,7 @@ for pkg in ["langgraph", "langchain-openai", "crewai", "agent-framework-core",
     print(f"   {pkg:32s} {version(pkg)}")
 EOF
 
+echo ">> Pobieram LiveCodeBench (przypięta rewizja z configu, ~134 MB)"
+uv run --frozen python -m bench.tasks download configs/pilot.yaml
+
 echo ">> Gotowe"

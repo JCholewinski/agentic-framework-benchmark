@@ -35,6 +35,9 @@ def vllm_args(cfg: Config) -> list[str]:
         # Wartości domyślne z generation_config.json modelu nie mogą wpływać na wyniki:
         # sampling ustawiamy jawnie w każdym zapytaniu (docelowo wymusza go proxy).
         "--generation-config", "vllm",
+        # usage.prompt_tokens_details.cached_tokens w każdej odpowiedzi: trafienia prefix cache
+        # liczone przez proxy osobno dla każdego przebiegu.
+        "--enable-prompt-tokens-details",
     ]
     if v.language_model_only:
         args.append("--language-model-only")

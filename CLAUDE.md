@@ -59,7 +59,9 @@ Hipotezy (do weryfikacji):
 Microsoft Agent Framework w dwóch trybach to porównanie kontrolne: ten sam framework, inny sposób sterowania.
 
 ### Zadania
-- LiveCodeBench (LeetCode, AtCoder, Codeforces), poziomy easy / medium / hard.
+- LiveCodeBench, poziomy easy / medium / hard. Źródło: plik najnowszego wydania (release_v6, `test6.jsonl`, rewizja przypięta w configu): 175 zadań z 01–04.2025, AtCoder (stdin) i LeetCode (funkcyjne), bez Codeforces. Pula do badania głównego: medium 52, hard 80.
+- Obsługujemy oba typy zadań (stdin i funkcyjne LeetCode), bo samo stdin oznaczałoby samo AtCoder. Losowanie warstwowe po (poziom, platforma) ze stałym seedem (`python -m bench.tasks select`).
+- Zadania pilotażowe (`data/pilot_tasks.json`, seed 2026, po jednym na poziom i platformę): easy `abc388_b`, `3773`; medium `abc398_b`, `3776`; hard `arc191_d`, `3696`.
 - Badanie główne: 15 zadań na poziom medium i hard. Poziom easy dołączamy tylko wtedy, gdy medium i hard okażą się za trudne.
 - Nie filtrujemy zadań po dacie ani pod kątem tego, czy model je widział. Badamy system wieloagentowy (przepływ informacji, orkiestrację), a nie wiedzę modelu.
 - 3 powtórzenia każdego zadania w każdej konfiguracji: 4–5 konfiguracji × 30 zadań × 3 = 360–450 przebiegów.
@@ -100,14 +102,24 @@ Microsoft Agent Framework w dwóch trybach to porównanie kontrolne: ten sam fra
 - Analizą statystyczną zajmujemy się dopiero w kolejnym etapie.
 
 ## Propozycje techniczne (do sprawdzenia, jeszcze NIE ustalone)
-- **LiveCodeBench:** zbiór na Hugging Face `livecodebench/code_generation_lite` (najnowszy release). Pola to m.in. `platform`, `difficulty`, `contest_date`, `starter_code`, `public_test_cases`, `private_test_cases` (zakodowane). Uwaga: zadania LeetCode są funkcyjne (starter code, `class Solution`), a AtCoder i Codeforces działają na stdin/stdout. `run_tests` i ocena muszą obsłużyć oba typy, albo w pilotażu bierzemy tylko zadania stdin; do decyzji. Do oceny ukrytymi testami można wykorzystać kod ewaluacji z repozytorium LiveCodeBench. Ocenę sprawdzić na ręcznie napisanym poprawnym rozwiązaniu.
+- **LiveCodeBench (krok 3, USTALONE):** `livecodebench/code_generation_lite` z Hugging Face, rewizja `0fe84c3`. Testy prywatne są zapisane jako pickle (base64 + zlib), więc dekodujemy je unpicklerem, który dopuszcza tylko proste typy (pickle może wykonać dowolny kod). Agenci dostają `AgentTask` bez testów prywatnych; pełny `Task` widzi tylko ocena.
+- **Ocena (krok 3, USTALONE):** jak w LiveCodeBench (`lcb_runner/evaluation/testing_util.py`, commit 28fef95): testy publiczne + prywatne, 6 s na test, stop na pierwszym błędzie, to samo porównanie wyjścia (stdin: linie po `strip`, dosłownie albo jako liczby `Decimal`; funkcyjne: `==` po `json.loads`, krotka = lista) i ten sam prelude importów (`from math import *`, `List` itd.). Różnica: program działa w osobnym procesie z prawdziwym stdin, jak u sędziego. Kontrola `scripts/check_grader.py` (29.11.2026, lokalnie): rozwiązania wzorcowe (`data/reference/`) 5/5 `pass` na wszystkich testach; zła odpowiedź, błąd składni i brak kodu dają właściwe werdykty; wolny brute force do `arc191_d` zalicza 12 małych testów i dostaje `timeout`. Ocena jednego programu trwa 3–6 s. Na instancji powtórzyć (Linux egzekwuje limit pamięci, macOS nie).
 - **vLLM:** `--tool-call-parser qwen3_coder` (w 0.34.0 `qwen3_xml` to alias tej samej klasy), `--reasoning-parser qwen3`. Do zmierzenia w kroku 2: maksymalny `--max-model-len`, zużycie VRAM, czy start nie pada przy CUDA graphs. Przy włączonym myśleniu sprawdzić, czy frameworki poprawnie obsługują pole `reasoning_content`.
-- **Pomiar vLLM (28.11.2026, RTX 3090, vLLM 0.34.0, max_model_len 32768):** wszystkie testy `check_vllm.py` 100% (myślenie wyłączone, tool calling, JSON z promptu i ze schematu, kontekst 29k, błąd 400 po przekroczeniu). Wagi 16,7 GiB, KV cache 4,55 GiB = 81 313 tokenów, CUDA graphs działają (`enforce_eager` niepotrzebne). Prefill ~1150 tok/s, generowanie ~33–37 tok/s (jedno zapytanie). Weryfikator w teście JSON trafnie dał `fail` dla błędnego programu. Komunikat przy przekroczeniu: `Error code: 400 - ... maximum context length is <N> tokens` (runner rozpoznaje po nim `context_overflow`). Po pomiarze `max_model_len` podniesiony do 65536 (do potwierdzenia testem).
+- **Pomiar vLLM (28.11.2026, RTX 3090, vLLM 0.34.0, max_model_len 32768):** wszystkie testy `check_vllm.py` 100% (myślenie wyłączone, tool calling, JSON z promptu i ze schematu, kontekst 29k, błąd 400 po przekroczeniu). Wagi 16,7 GiB, KV cache 4,55 GiB = 81 313 tokenów, CUDA graphs działają (`enforce_eager` niepotrzebne). Prefill ~1150 tok/s, generowanie ~33–37 tok/s (jedno zapytanie). Weryfikator w teście JSON trafnie dał `fail` dla błędnego programu. Komunikat przy przekroczeniu: `Error code: 400 - ... maximum context length is <N> tokens` (runner rozpoznaje po nim `context_overflow`). Po pomiarze `max_model_len` podniesiony do 65536 bez osobnego testu (pula 81k > 65k; vLLM sprawdza to przy starcie i odmówiłby startu, gdyby się nie mieściło). Potwierdzić przy pierwszym starcie w pilotażu: w logu „Maximum concurrency for 65,536 tokens per request” ≈ 1.24x.
 - **Seedy:** przy stałym seedzie vLLM daje identyczne odpowiedzi (5/5 powtórzeń co do tokena). W eksperymencie głównym każde z 3 powtórzeń musi dostać inny seed, inaczej stabilność wyjdzie sztucznie 100%. Frameworki nie zawsze przekazują seed, więc wstawia go proxy (seed przebiegu z runnera).
-- **Prefix caching:** vLLM ma go włączonego; w rozmowach agentów historia jest wysyłana od nowa, więc cache mocno wpływa na czas. W pilotażu odczytać „Prefix cache hit rate” z logu dla każdej konfiguracji.
-- **Sampling przez proxy (propozycja do kroku 4):** frameworki wysyłają różne domyślne parametry (część nie przekazuje `top_k`). Proxy może nadpisywać w każdym zapytaniu temperature/top_p/top_k/presence_penalty/seed wartościami z configu, żeby sampling był identyczny we wszystkich konfiguracjach.
-- **Tokeny (USTALONE):** liczymy jednolicie przez cienkie proxy logujące przed vLLM (każde zapytanie: `run_id`, tokeny prompt/completion, czas), a nie licznikami frameworków. `run_id` przekazujemy w ścieżce adresu: `base_url = http://<proxy>/run/<run_id>/v1`, więc żaden framework nie wymaga zmian. Proxy przepuszcza streaming i dopisuje `stream_options.include_usage`.
-- **Piaskownica (USTALONE):** `run_python` / `run_tests` jako subprocess z timeoutem i limitami zasobów w katalogu tymczasowym (bez Dockera, bo instancja Vast.ai to już kontener).
+- **Prefix caching:** vLLM ma go włączonego; w rozmowach agentów historia jest wysyłana od nowa, więc cache mocno wpływa na czas. vLLM startuje z `--enable-prompt-tokens-details`, więc proxy zapisuje `cached_tokens` dla każdego zapytania (trafienia cache osobno dla każdego przebiegu i konfiguracji).
+- **Proxy (krok 4, USTALONE, `bench/proxy.py`):** tokeny i czas liczymy jednolicie w proxy przed vLLM, a nie licznikami frameworków. `run_id` jest w ścieżce adresu (`base_url = http://<proxy>/run/<run_id>/v1`), więc żaden framework nie wymaga zmian. Runner rejestruje przebieg z seedem (`ProxyClient.register`), a na końcu odbiera podsumowanie. W każdym zapytaniu proxy:
+  - nadpisuje sampling wartościami z configu (temperature, top_p, top_k, presence_penalty, max_tokens, seed przebiegu; frequency/repetition penalty, min_p i n na wartości neutralne) i zapisuje, co framework wysłał inaczej (`overridden`);
+  - przepuszcza streaming i dopisuje `stream_options.include_usage`;
+  - po `limits.max_llm_calls` zwraca 400 `llm_call_limit` (400, bo klient OpenAI nie ponawia go automatycznie);
+  - zapisuje wiersz do `results/proxy/<run_id>.jsonl`: tokeny (w tym z cache), czas, czas do pierwszego tokena, `finish_reason`, przekroczenie kontekstu, wywołania narzędzi sprawdzone względem schematu z zapytania (nieznane narzędzie, zły JSON, brak wymaganego lub nieznany argument) i wywołania, których parser vLLM nie rozpoznał (znaczniki `<tool_call>` w treści). W pilotażu także pełne zapytania i odpowiedzi (`proxy.log_bodies`), żeby przeanalizować wbudowane prompty frameworków.
+  - Uwaga: vLLM odrzuca zapytanie, gdy prompt + `max_tokens` (4096) > `max_model_len`, więc praktyczny limit promptu to ~61k tokenów (też `context_overflow`).
+- **Piaskownica (krok 4, USTALONE, `bench/sandbox.py`):** osobny proces Pythona na każde uruchomienie, katalog tymczasowy jako katalog roboczy i HOME, czyste środowisko (`PYTHONHASHSEED=0`, wątki BLAS = 1), limit czasu ściany (zabicie całej grupy procesów), CPU, pamięci (RLIMIT_AS, 1024 MB), rozmiaru plików (64 MB; wyjście idzie do plików, nie do pamięci). Bez Dockera, bo instancja Vast.ai to już kontener. Świadome ograniczenie: to nie jest izolacja bezpieczeństwa (sieć i system plików są dostępne), tylko ochrona przed pętlą, zużyciem pamięci i zalaniem dysku.
+- **Narzędzia agentów (krok 4, USTALONE, `bench/tools.py`):** `make_tools(task, cfg, log, agent)` zwraca zwykłe funkcje z jednym źródłem opisów i schematów (`tool_specs`), które każdy framework opakowuje po swojemu. Opisy narzędzi i odpowiedzi są po angielsku.
+  - `run_python(code, stdin="", stdin_generator="")`: limit 10 s, zwraca status, kod wyjścia, czas, stdout i stderr (skrócone do 4000 znaków). `stdin_generator` to program, którego wyjście staje się wejściem `code`. Dzięki temu Weryfikator robi testy odporności na dużych danych, a samo wejście nie trafia do kontekstu modelu.
+  - `run_tests(code)`: uruchamia wszystkie testy publiczne (bez zatrzymania na pierwszym błędzie) i podaje dla nich wejście, oczekiwane i otrzymane wyjście. Używa tego samego kodu co ocena końcowa (ten sam limit 6 s, porównanie i prelude), więc agent widzi to samo, co później ocena.
+  - Każde wywołanie trafia do `ToolLog`: agent, narzędzie, czas, status, werdykty. Błędne argumenty są zapisywane jako `bad_arguments` i dostają komunikat zamiast wyjątku.
+- **Testy:** `uv run pytest` (lokalnie i na instancji, bez GPU i bez zbioru): piaskownica, ocena, narzędzia, proxy z udawanym vLLM. Z prawdziwym modelem: `scripts/check_proxy.py` (nadpisanie samplingu, usage w streamingu, cache, limit zapytań, mini-pętla agenta z naszymi narzędziami na zadaniu `abc388_b`); lokalnie przeszedł na udawanym vLLM, na instancji jeszcze nie uruchomiony.
 - **Wspólny interfejs:** każda konfiguracja implementuje `run(task, config) -> RunResult` (kod końcowy, historia werdyktów, liczba iteracji, wywołania narzędzi, błędy). Runner CLI: `--config --tasks --reps`. Wyniki zapisywane jako JSONL.
 - **Prompty ról:** w jednym module, importowane przez wszystkie implementacje.
 - **Konfiguracje delegowane:** w CrewAI i MAF magentic rolę Koordynatora pełni menedżer frameworka. Do decyzji: wbudowany menedżer czy własny z naszym promptem. Limit 3 iteracji egzekwować ustawieniami frameworka (maks. liczba iteracji / rund); sprawdzić w dokumentacji.
@@ -120,11 +132,13 @@ Microsoft Agent Framework w dwóch trybach to porównanie kontrolne: ten sam fra
       data/               # ID zadań pilotażowych i próby głównej
       bench/
         tasks.py          # ładowanie LiveCodeBench, wybór zadań
-        sandbox.py        # run_python, run_tests
-        grader.py         # ocena na ukrytych testach
+        sandbox.py        # uruchamianie kodu (+ sandbox_harness.py: proces potomny)
+        grader.py         # porównanie wyjścia, run_tests i ocena na ukrytych testach
+        tools.py          # narzędzia agentów run_python, run_tests
         prompts.py        # wspólne prompty ról
-        proxy.py          # logowanie tokenów i czasu przed vLLM
+        proxy.py          # logowanie tokenów i czasu przed vLLM, sampling, limit zapytań
         runner.py         # CLI
+      tests/              # pytest (bez GPU)
       frameworks/
         langgraph_explicit.py
         maf_workflow.py
@@ -136,8 +150,8 @@ Microsoft Agent Framework w dwóch trybach to porównanie kontrolne: ten sam fra
 
 ## Kolejność pracy
 1. ✅ Szkielet repo i środowisko Pythona, z przypiętymi wersjami frameworków (`pyproject.toml`, `uv.lock`, `configs/pilot.yaml` + `bench/config.py`, `scripts/setup_vastai.sh`). Repo na GitHubie: `git@github.com:JCholewinski/agentic-framework-benchmark.git` (publiczne, świadomie: `git clone` na Vast.ai działa bez klucza; do `git push` z instancji potrzebny deploy key; współpracownicy: Jakub, Sebastian).
-2. W TOKU: skrypt startu vLLM i test tool callingu. Napisane: `scripts/start_vllm.sh`, `bench/vllm_server.py`, `scripts/check_vllm.py` (myślenie wyłączone, tool calling w dwóch krokach, JSON z promptu i ze schematu, długi kontekst, przekroczenie kontekstu, VRAM). Brakuje: uruchomienia na instancji i wpisania zmierzonych wartości (`max_model_len`, VRAM, `enforce_eager` tak/nie) do configu.
-3. Ładowanie LiveCodeBench, wybór 6 zadań pilotażowych, ocena na ukrytych testach.
-4. Piaskownica, narzędzia agentów, proxy do logowania tokenów.
+2. ✅ Skrypt startu vLLM i test tool callingu (`scripts/start_vllm.sh`, `bench/vllm_server.py`, `scripts/check_vllm.py`); pomiar na RTX 3090 w sekcji „Pomiar vLLM”.
+3. ✅ Ładowanie LiveCodeBench (`bench/tasks.py`), wybór 6 zadań pilotażowych (`data/pilot_tasks.json`), ocena na ukrytych testach (`bench/grader.py`, kontrola `scripts/check_grader.py`). Do zrobienia na instancji: `check_grader.py` jeszcze raz (limit pamięci działa tylko na Linuksie).
+4. W TOKU: piaskownica (`bench/sandbox.py`), narzędzia agentów (`bench/tools.py`), proxy (`bench/proxy.py`). Kod i testy jednostkowe gotowe. Brakuje: `scripts/check_proxy.py` na instancji z prawdziwym vLLM (po restarcie vLLM z `--enable-prompt-tokens-details`).
 5. LangGraph jako pierwsza, referencyjna implementacja; potem MAF workflow, CrewAI, MAF magentic, ADK.
 6. Przebieg pilotażu i tabela wyników (konfiguracja × zadanie: poprawność, tokeny, czas, iteracje, błędy).

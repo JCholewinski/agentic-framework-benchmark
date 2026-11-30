@@ -51,6 +51,12 @@ class EndpointsCfg(_Strict):
     api_key: str
 
 
+class ProxyCfg(_Strict):
+    log_bodies: bool
+    upstream_timeout_s: float
+    log_dir: str
+
+
 class LimitsCfg(_Strict):
     max_iterations: int
     run_timeout_s: int
@@ -58,13 +64,19 @@ class LimitsCfg(_Strict):
 
 
 class SandboxCfg(_Strict):
-    exec_timeout_s: int
+    exec_timeout_s: float
+    test_timeout_s: float
     memory_limit_mb: int
     max_output_chars: int
+    max_file_mb: int
 
 
 class TasksCfg(_Strict):
     file: str
+    dataset: str
+    revision: str
+    data_file: str
+    cache_dir: str
 
 
 class OutputCfg(_Strict):
@@ -76,6 +88,7 @@ class Config(_Strict):
     vllm: VllmCfg
     generation: GenerationCfg
     endpoints: EndpointsCfg
+    proxy: ProxyCfg
     limits: LimitsCfg
     sandbox: SandboxCfg
     tasks: TasksCfg

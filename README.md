@@ -8,7 +8,7 @@ Pełny opis projektu, decyzje i obecny etap: [CLAUDE.md](CLAUDE.md).
 ## Gdzie co działa
 
 - **Lokalnie** tylko piszemy kod.
-- **Na instancji Vast.ai** (RTX 4090) uruchamiamy wszystko: vLLM, proxy, runner, piaskownicę i ocenę.
+- **Na instancji Vast.ai** (RTX 3090) uruchamiamy wszystko: vLLM, proxy, runner, piaskownicę i ocenę.
 
 ## Środowisko
 
@@ -56,6 +56,23 @@ uv run python scripts/check_vllm.py configs/pilot.yaml --vllm-log logs/vllm_<dat
 
 Raport trafia do `results/checks/`.
 
+## Zadania, ocena, proxy (kroki 3–4)
+
+`setup_vastai.sh` pobiera zbiór LiveCodeBench (~134 MB, przypięta rewizja) do `data/cache/`.
+
+```bash
+uv run pytest                                              # testy bez GPU
+uv run python scripts/check_grader.py configs/pilot.yaml   # ocena na ukrytych testach zadań pilotażowych
+uv run python -m bench.tasks show configs/pilot.yaml abc388_b
+```
+
+Proxy działa obok vLLM (np. w drugim oknie tmux). Frameworki łączą się tylko przez nie:
+
+```bash
+uv run python -m bench.proxy configs/pilot.yaml
+uv run python scripts/check_proxy.py configs/pilot.yaml    # test proxy i narzędzi z prawdziwym modelem
+```
+
 ## Zależności
 
 Zmiana lub dodanie zależności (lokalnie), potem commit `pyproject.toml` i `uv.lock`:
@@ -69,7 +86,8 @@ uv add --no-sync --bounds exact <pakiet>
 ```
 configs/      konfiguracje eksperymentu (model, adresy, limity)
 data/         ID zadań pilotażowych i próby głównej
-bench/        wspólne elementy: zadania, piaskownica, ocena, prompty, proxy, runner
+bench/        wspólne elementy: zadania, piaskownica, ocena, narzędzia, prompty, proxy, runner
+tests/        testy jednostkowe (pytest, bez GPU)
 frameworks/   implementacje konfiguracji (po jednej na framework i tryb)
 scripts/      skrypty uruchomieniowe (setup instancji, start vLLM)
 results/      wyniki przebiegów (JSONL)

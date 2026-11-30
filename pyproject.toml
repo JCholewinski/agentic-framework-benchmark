@@ -36,3 +36,5 @@ dev = [
 
 [tool.ruff]
 line-length = 120
+# Rozwiązania wzorcowe piszemy jak rozwiązania z LeetCode (List bez importu: daje go prelude oceny).
+extend-exclude = ["data"]
