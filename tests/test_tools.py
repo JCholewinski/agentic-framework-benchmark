@@ -1,4 +1,5 @@
 import inspect
+import typing
 
 from bench.tools import ToolLog, make_tools, tool_specs
 from tests.conftest import make_task
@@ -36,6 +37,12 @@ def test_run_python_bad_args_and_truncation(cfg):
     run_python, _, log = tools(cfg)
     assert run_python("").startswith("Error")
     assert log.records[-1].status == "bad_arguments"
+    assert run_python().startswith("Error")  # brak `code` (np. framework przekazał puste argumenty)
+    out = run_python(code="print(1)", src="x")
+    assert out.startswith("Error: unknown argument(s) src") and log.records[-1].detail == {"unexpected": ["src"]}
+    sig = inspect.signature(run_python).parameters
+    assert sig["code"].default is inspect.Parameter.empty and "unexpected" not in sig
+    assert typing.get_type_hints(run_python)["code"] is str
     out = run_python("print('a' * 100000)")
     assert "characters omitted" in out and len(out) < 6000
 

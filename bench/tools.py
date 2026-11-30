@@ -9,6 +9,7 @@ Narzędzia nie widzą ukrytych testów: dostają `AgentTask`, w którym ich nie 
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 from collections.abc import Callable
@@ -120,8 +121,15 @@ def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> li
         log.add(ToolCallRecord(agent, tool, start, time.time() - start, status,
                                len(code) if isinstance(code, str) else 0, detail))
 
-    def run_python(code: str, stdin: str = "", stdin_generator: str = "") -> str:
+    def _unexpected(tool: str, start: float, code: object, unexpected: dict) -> str:
+        _record(tool, start, "bad_arguments", code, unexpected=sorted(unexpected))
+        allowed = ", ".join(specs[tool]["parameters"]["properties"])
+        return f"Error: unknown argument(s) {', '.join(sorted(unexpected))}; allowed arguments: {allowed}."
+
+    def run_python(code: str | None = None, stdin: str = "", stdin_generator: str = "", **unexpected) -> str:
         start = time.time()
+        if unexpected:
+            return _unexpected("run_python", start, code, unexpected)
         if not isinstance(code, str) or not code.strip():
             _record("run_python", start, "bad_arguments", code)
             return "Error: `code` must be a non-empty Python program."
@@ -142,8 +150,10 @@ def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> li
             _record("run_python", start, "tool_exception", code, error=repr(e))
             return f"Tool error: {e!r}"
 
-    def run_tests(code: str) -> str:
+    def run_tests(code: str | None = None, **unexpected) -> str:
         start = time.time()
+        if unexpected:
+            return _unexpected("run_tests", start, code, unexpected)
         if not isinstance(code, str) or not code.strip():
             _record("run_tests", start, "bad_arguments", code)
             return "Error: `code` must be the complete solution code."
@@ -170,6 +180,19 @@ def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> li
             _record("run_tests", start, "tool_exception", code, error=repr(e))
             return f"Tool error: {e!r}"
 
+    # Brak `code` albo nieznany argument nie kończy się wyjątkiem (TypeError), tylko komunikatem dla modelu
+    # i wpisem `bad_arguments`, niezależnie od frameworka. Frameworki, które budują schemat z sygnatury,
+    # widzą sygnaturę zgodną z `tool_specs` (bez **unexpected, `code` wymagane).
+    P = inspect.Parameter
+    run_python.__signature__ = inspect.Signature([
+        P("code", P.POSITIONAL_OR_KEYWORD, annotation=str),
+        P("stdin", P.POSITIONAL_OR_KEYWORD, default="", annotation=str),
+        P("stdin_generator", P.POSITIONAL_OR_KEYWORD, default="", annotation=str),
+    ], return_annotation=str)
+    run_tests.__signature__ = inspect.Signature([P("code", P.POSITIONAL_OR_KEYWORD, annotation=str)],
+                                                return_annotation=str)
+    run_python.__annotations__ = {"code": str, "stdin": str, "stdin_generator": str, "return": str}
+    run_tests.__annotations__ = {"code": str, "return": str}  # dla typing.get_type_hints
     run_python.__doc__ = specs["run_python"]["description"]
     run_tests.__doc__ = specs["run_tests"]["description"]
     return [run_python, run_tests]
