@@ -30,13 +30,34 @@ bash scripts/setup_vastai.sh
 - Model `RedHatAI/Qwen3.8-27B-INT4` jest publiczny, więc token Hugging Face nie jest potrzebny.
 - Uwaga na **szablon vLLM od Vast.ai**: przy starcie sam uruchamia vLLM z innym modelem (np. `Qwen/Qwen3.5-9B`),
   który zajmuje ~21 GB VRAM, a jego proxy (`caddy`) trzyma port 8000. Dlatego nasz vLLM działa na porcie 8100.
-  Serwer z szablonu trzeba zatrzymać po każdym starcie instancji (`start_vllm.sh` to wykrywa):
+  Serwer z szablonu trzeba zatrzymać po każdym starcie instancji. Robi to automatycznie `scripts/onstart_vastai.sh`
+  (niżej); ręcznie (`start_vllm.sh` wykrywa zajęty GPU):
 
   ```bash
   supervisorctl stop vllm
   ps -eo pid,ppid,cmd | grep -i vllm | grep -v grep    # zostają: `vllm serve ...` i VLLM::EngineCore
-  kill <PID vllm serve> <PID EngineCore>
+  kill <PID vllm serve> <PID EngineCore>               # numery z poprzedniej komendy
   ```
+
+### Własny szablon: automatyczny start
+
+W panelu Vast.ai: kopia używanego szablonu vLLM (Templates → edycja → zapis jako własny), a w polu
+**On-start script** na końcu (istniejącej zawartości nie usuwać) jedna linia:
+
+```bash
+cd /workspace && (git -C agent-bench pull --ff-only || git clone https://github.com/JCholewinski/agentic-framework-benchmark.git agent-bench); nohup bash agent-bench/scripts/onstart_vastai.sh >/dev/null 2>&1 &
+```
+
+Przy każdym starcie instancji skrypt zatrzymuje vLLM z szablonu, uruchamia `setup_vastai.sh`, startuje nasz vLLM
+w sesji tmux `vllm` i proxy w sesji `proxy`, a na końcu czeka, aż oba odpowiadają. Po zalogowaniu:
+
+```bash
+tail -f /workspace/agent-bench/logs/onstart_*.log    # postęp; na końcu „GOTOWE”
+tmux attach -t vllm                                   # podgląd serwera; wyjście bez zatrzymania: Ctrl+b, potem d
+```
+
+Wagi modelu leżą w `/workspace/hf`, więc zatrzymana (Stop, nie Destroy) instancja po ponownym starcie ich nie pobiera.
+Restart serwerów po zmianie configu: `tmux kill-session -t vllm; tmux kill-session -t proxy; bash scripts/onstart_vastai.sh`.
 
 ## Serwer vLLM i test modelu (krok 2)
 
