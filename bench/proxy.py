@@ -8,6 +8,8 @@ w kodzie frameworka: to zwykły base_url). Dla każdego zapytania /chat/completi
   - pilnuje limits.max_llm_calls (po przekroczeniu zwraca błąd 400, a przebieg ma flagę call_limit);
   - zapisuje wiersz do <log_dir>/<run_id>.jsonl: tokeny (w tym z prefix cache), czas, finish_reason,
     wywołania narzędzi z kontrolą argumentów względem schematu, przekroczenie kontekstu (400 z vLLM).
+Zamknięcie przebiegu (`close`) przerywa jego trwające zapytania: proxy zamyka połączenie z vLLM, a vLLM
+przerywa generowanie. Inaczej po przekroczeniu limitu czasu model generowałby dalej i spowalniał kolejny przebieg.
 Pozostałe ścieżki (np. /v1/models) przechodzą bez zmian.
 
 Runner rejestruje przebieg przed startem i odbiera podsumowanie po końcu (`ProxyClient`):
@@ -20,6 +22,7 @@ Start na instancji (obok vLLM, np. w drugim oknie tmux):
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import time
@@ -66,6 +69,7 @@ class RunState:
     tool_calls: int = 0
     tool_call_problems: int = 0
     unparsed_tool_calls: int = 0
+    cancelled_calls: int = 0  # przerwane przy zamknięciu przebiegu (np. po przekroczeniu czasu)
     log_path: str = ""
 
     def summary(self) -> dict:
@@ -205,6 +209,18 @@ class Proxy:
         self.runs: dict[str, RunState] = {}
         self.log_dir = Path(cfg.proxy.log_dir)
         self.client: httpx.AsyncClient | None = None
+        self.inflight: dict[str, set[asyncio.Task]] = {}  # trwające zapytania (bez streamingu) do vLLM
+
+    async def close(self, run_id: str) -> RunState:
+        state = self.runs[run_id]
+        state.closed = True
+        tasks = self.inflight.pop(run_id, set())
+        for task in tasks:
+            task.cancel()  # streaming przerywa się sam: relay sprawdza state.closed przy każdym fragmencie
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.sleep(0.05)  # obsługa przerwanych zapytań zapisuje je do logu i podsumowania
+        return state
 
     # --- przebiegi -----------------------------------------------------------------------------
     def register(self, run_id: str, seed: int, max_calls: int | None) -> RunState:
@@ -245,6 +261,7 @@ class Proxy:
         state.tool_calls += len(rec.tool_calls)
         state.tool_call_problems += sum(not t["ok"] for t in rec.tool_calls)
         state.unparsed_tool_calls += rec.unparsed_tool_call
+        state.cancelled_calls += rec.status_code == 499
         self._write(state, rec)
 
     # --- zapytania do modelu -------------------------------------------------------------------
@@ -270,17 +287,36 @@ class Proxy:
         rec = CallRecord(run_id, state.calls, time.time(), stream, body.get("model"),
                          len(body.get("messages") or []), list(tools), overridden)
         t0 = time.monotonic()
-        try:
+
+        async def send() -> tuple[httpx.Response, bytes | None]:
             req = self.client.build_request("POST", "/v1/chat/completions", json=body)
-            upstream = await self.client.send(req, stream=stream)
+            up = await self.client.send(req, stream=stream)
+            if stream and up.status_code == 200:
+                return up, None
+            try:
+                return up, await up.aread()
+            finally:
+                await up.aclose()
+
+        inner = asyncio.create_task(send())
+        bucket = self.inflight.setdefault(run_id, set())
+        bucket.add(inner)
+        try:
+            upstream, raw = await inner
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise  # anulowano samo obsłużenie zapytania, nie przez close()
+            rec.latency_s, rec.status_code, rec.error = time.monotonic() - t0, 499, "cancelled: run closed"
+            self._finish(state, rec, None, None, tools, body)
+            return _error(499, "run closed by the runner (time limit)", "run_closed")
         except httpx.HTTPError as e:
             rec.latency_s, rec.status_code, rec.error = time.monotonic() - t0, 502, f"upstream: {e!r}"
             self._finish(state, rec, None, None, tools, body)
             return _error(502, f"vLLM unreachable: {e!r}", "upstream_error")
+        finally:
+            bucket.discard(inner)
 
-        if not stream or upstream.status_code != 200:
-            raw = await upstream.aread()
-            await upstream.aclose()
+        if raw is not None:
             rec.latency_s, rec.status_code = time.monotonic() - t0, upstream.status_code
             message = usage = None
             try:
@@ -303,6 +339,9 @@ class Proxy:
         async def relay():
             try:
                 async for chunk in upstream.aiter_bytes():
+                    if state.closed:
+                        rec.status_code, rec.error = 499, "cancelled: run closed"
+                        break
                     acc.feed(chunk)
                     yield chunk
             except httpx.HTTPError as e:
@@ -310,7 +349,7 @@ class Proxy:
             finally:
                 await upstream.aclose()
                 acc.feed(b"\n")
-                rec.latency_s, rec.status_code = time.monotonic() - t0, 200
+                rec.latency_s, rec.status_code = time.monotonic() - t0, rec.status_code or 200
                 rec.ttft_s = acc.first_token_at - t0 if acc.first_token_at else None
                 rec.finish_reason = acc.finish_reason
                 if acc.finish_reason is None and rec.error is None:
@@ -365,11 +404,9 @@ def create_app(cfg: Config, transport: httpx.AsyncBaseTransport | None = None) -
 
     @app.post("/admin/runs/{run_id}/close")
     async def close(run_id: str):
-        state = proxy.runs.get(run_id)
-        if state is None:
+        if run_id not in proxy.runs:
             return _error(404, f"unknown run {run_id!r}", "unknown_run")
-        state.closed = True
-        return state.summary()
+        return (await proxy.close(run_id)).summary()
 
     @app.post("/run/{run_id}/v1/chat/completions")
     async def chat(run_id: str, request: Request):

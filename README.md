@@ -94,6 +94,18 @@ uv run python -m bench.proxy configs/pilot.yaml
 uv run python scripts/check_proxy.py configs/pilot.yaml    # test proxy i narzędzi z prawdziwym modelem
 ```
 
+## Przebiegi (runner)
+
+Wymaga działających vLLM i proxy. Każdy przebieg w osobnym procesie, z limitami z configu (`limits`):
+
+```bash
+uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit
+uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit,maf_workflow --reps 3
+uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit --resume results/runs/<partia>
+```
+
+Wyniki w `results/runs/<partia>/`: `runs.jsonl` (wiersz na przebieg), `meta.json`, `events/`, `logs/`.
+
 ## Zależności
 
 Zmiana lub dodanie zależności (lokalnie), potem commit `pyproject.toml` i `uv.lock`:

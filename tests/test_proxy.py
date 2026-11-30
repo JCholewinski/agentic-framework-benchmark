@@ -99,3 +99,32 @@ def test_proxy_end_to_end(cfg):
     assert recs[1]["tool_calls"][0]["problems"] == ["unknown_arg:x"]
     assert recs[1]["ttft_s"] is not None and recs[1]["finish_reason"] == "tool_calls"
     assert recs[2]["context_overflow"] and recs[2]["status_code"] == 400
+
+
+def test_close_cancels_inflight_request(cfg):
+    """Zamknięcie przebiegu (np. po limicie czasu) przerywa trwające zapytanie do vLLM."""
+    import asyncio
+    import threading
+    import time
+
+    started = threading.Event()
+
+    async def slow_vllm(request: httpx.Request) -> httpx.Response:
+        started.set()
+        await asyncio.sleep(30)
+        return httpx.Response(200, json={})
+
+    with TestClient(create_app(cfg, transport=httpx.MockTransport(slow_vllm))) as client:
+        client.post("/admin/runs/slow", json={"seed": 1})
+        result = {}
+        t = threading.Thread(target=lambda: result.update(r=chat(client, "slow")))
+        t0 = time.monotonic()
+        t.start()
+        assert started.wait(5)
+        s = client.post("/admin/runs/slow/close").json()
+        t.join(10)
+        assert not t.is_alive() and time.monotonic() - t0 < 10
+    assert result["r"].status_code == 499 and result["r"].json()["error"]["type"] == "run_closed"
+    assert s["calls"] == 1 and s["cancelled_calls"] == 1
+    rec = records(cfg, "slow")[0]
+    assert rec["status_code"] == 499 and rec["error"] == "cancelled: run closed"
