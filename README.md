@@ -100,6 +100,7 @@ Wymaga działających vLLM i proxy. Każdy przebieg w osobnym procesie, z limita
 
 ```bash
 uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit
+uv run python -m bench.runner configs/pilot.yaml --frameworks maf_workflow
 uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit,maf_workflow --reps 3
 uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit --resume results/runs/<partia>
 ```
