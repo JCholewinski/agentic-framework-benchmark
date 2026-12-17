@@ -20,14 +20,23 @@ Graf (jeden StateGraph, komponenty LangGraph: StateGraph, ToolNode, reducer add_
 
 Limity: liczbę zapytań do modelu pilnuje proxy (limits.max_llm_calls), czas runner. recursion_limit LangGraph
 ustawiamy wysoko, żeby nie był osobnym, niejawnym limitem tej konfiguracji.
-ChatOpenAI z ustawieniami domyślnymi (sampling nadpisuje proxy); max_retries domyślne langchain-openai.
+ChatOpenAI z ustawieniami domyślnymi (sampling nadpisuje proxy), poza max_retries=0 (jak w MAF workflow:
+ponawianie nie ukrywa błędów; błąd połączenia to infra_error w runnerze).
+
+Narzędzia (wspólne z MAF workflow, bench/tools.py): wykonuje je ToolNode. Schemat to słownik JSON Schema,
+więc LangChain nie waliduje argumentów i każde wywołanie (także bez `code` albo z nieznanym argumentem)
+trafia do naszej funkcji. Wywołania z argumentami, których nie da się odczytać jako JSON (`invalid_tool_calls`),
+ToolNode pomija; obsługujemy je sami, wołając narzędzie z jedynym argumentem `raw` (tak robi MAF), więc
+model dostaje ten sam komunikat co w MAF workflow. Nieznana nazwa narzędzia: komunikat ToolNode (zachowanie
+frameworka; proxy liczy takie wywołania jednakowo we wszystkich konfiguracjach).
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Literal, TypedDict
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
@@ -44,6 +53,7 @@ from bench.prompts import (
     verifier_message,
     verifier_system,
 )
+from bench.tools import RAW_ARGUMENTS
 
 RECURSION_LIMIT = 10_000
 
@@ -66,7 +76,7 @@ def _text(msg: AnyMessage) -> str:
 
 
 def build_graph(ctx: RunContext):
-    llm = ChatOpenAI(model=ctx.model, base_url=ctx.base_url, api_key=ctx.api_key)
+    llm = ChatOpenAI(model=ctx.model, base_url=ctx.base_url, api_key=ctx.api_key, max_retries=0)
     exec_tools, ver_tools = _tools(ctx, "executor"), _tools(ctx, "verifier")
     exec_llm, ver_llm = llm.bind_tools(exec_tools), llm.bind_tools(ver_tools)
     ver_system = verifier_system(ctx.cfg.sandbox)
@@ -97,8 +107,25 @@ def build_graph(ctx: RunContext):
     def after_model(key: str, tools_node: str, next_node: str):
         def route(state: State) -> str:
             last = state[key][-1]
-            return tools_node if isinstance(last, AIMessage) and last.tool_calls else next_node
+            calls = isinstance(last, AIMessage) and (last.tool_calls or last.invalid_tool_calls)
+            return tools_node if calls else next_node
         return route
+
+    def tools_node(key: str, tools: list[StructuredTool]):
+        node = ToolNode(tools, messages_key=key)
+        by_name = {t.name: t.func for t in tools}
+
+        def run_tools(state: State, config: RunnableConfig) -> dict:
+            last = state[key][-1]
+            out = node.invoke(state, config)[key] if last.tool_calls else []
+            for bad in last.invalid_tool_calls:
+                fn = by_name.get(bad.get("name") or "")
+                content = (fn(**{RAW_ARGUMENTS: bad.get("args") or ""}) if fn else
+                           f"Error: {bad.get('name')} is not a valid tool, try one of [{', '.join(by_name)}].")
+                out.append(ToolMessage(content, tool_call_id=bad.get("id") or "", name=bad.get("name") or "",
+                                       status="error"))
+            return {key: out}
+        return run_tools
 
     def after_judge(state: State) -> Literal["executor", "__end__"]:
         return END if state["done"] else "executor"
@@ -106,10 +133,10 @@ def build_graph(ctx: RunContext):
     g = StateGraph(State)
     g.add_node("planner", planner)
     g.add_node("executor", executor)
-    g.add_node("executor_tools", ToolNode(exec_tools, messages_key="executor_messages"))
+    g.add_node("executor_tools", tools_node("executor_messages", exec_tools))
     g.add_node("submit", submit)
     g.add_node("verifier", verifier)
-    g.add_node("verifier_tools", ToolNode(ver_tools, messages_key="verifier_messages"))
+    g.add_node("verifier_tools", tools_node("verifier_messages", ver_tools))
     g.add_node("judge", judge)
     g.add_edge(START, "planner")
     g.add_edge("planner", "executor")
@@ -126,5 +153,7 @@ def build_graph(ctx: RunContext):
 
 def run(ctx: RunContext) -> None:
     graph = build_graph(ctx)
-    graph.invoke({"executor_messages": [], "verifier_messages": [], "done": False},
-                 {"recursion_limit": RECURSION_LIMIT})
+    state = graph.invoke({"executor_messages": [], "verifier_messages": [], "done": False},
+                         {"recursion_limit": RECURSION_LIMIT})
+    if not state.get("done"):
+        raise RuntimeError("LangGraph graph stopped before the Verifier reached a terminal verdict")

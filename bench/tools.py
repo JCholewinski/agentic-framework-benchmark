@@ -32,6 +32,9 @@ RUN_TESTS_DESC = (
     "pass or the kind of failure, with the input, expected output and actual output. "
     "{kind} Time limit per test: {test_timeout:g} s."
 )
+# Argumenty, których nie da się odczytać jako JSON, trafiają do narzędzia jako jedyny argument `raw`
+# (tak robi MAF; LangGraph przekazuje tak `invalid_tool_calls`), więc obie konfiguracje dają ten sam komunikat.
+RAW_ARGUMENTS = "raw"
 KIND_STDIN = "The solution is a complete program that reads standard input and writes standard output."
 KIND_FUNCTIONAL = "The solution must define `class Solution` with the method `{func_name}` from the starter code."
 
@@ -122,6 +125,9 @@ def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> li
                                len(code) if isinstance(code, str) else 0, detail))
 
     def _unexpected(tool: str, start: float, code: object, unexpected: dict) -> str:
+        if code is None and set(unexpected) == {RAW_ARGUMENTS} and isinstance(unexpected[RAW_ARGUMENTS], str):
+            _record(tool, start, "bad_arguments", None, invalid_json=True)
+            return f"Error: the arguments of {tool} are not valid JSON; send a JSON object with the arguments."
         _record(tool, start, "bad_arguments", code, unexpected=sorted(unexpected))
         allowed = ", ".join(specs[tool]["parameters"]["properties"])
         return f"Error: unknown argument(s) {', '.join(sorted(unexpected))}; allowed arguments: {allowed}."
@@ -180,7 +186,7 @@ def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> li
             _record("run_tests", start, "tool_exception", code, error=repr(e))
             return f"Tool error: {e!r}"
 
-    # Brak `code` albo nieznany argument nie kończy się wyjątkiem (TypeError), tylko komunikatem dla modelu
+    # Brak `code`, nieznany argument albo zepsuty JSON nie kończy się wyjątkiem (TypeError), tylko komunikatem dla modelu
     # i wpisem `bad_arguments`, niezależnie od frameworka. Frameworki, które budują schemat z sygnatury,
     # widzą sygnaturę zgodną z `tool_specs` (bez **unexpected, `code` wymagane).
     P = inspect.Parameter

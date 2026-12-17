@@ -105,6 +105,13 @@ uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit
 uv run python -m bench.runner configs/pilot.yaml --frameworks langgraph_explicit --resume results/runs/<partia>
 ```
 
+Wariant z mniejszym modelem (Qwen3.5-9B, `configs/pilot_9b.yaml`): vLLM i proxy muszą być uruchomione z tym samym configiem co runner:
+
+```bash
+bash scripts/onstart_vastai.sh configs/pilot_9b.yaml
+uv run python -m bench.runner configs/pilot_9b.yaml --frameworks langgraph_explicit,maf_workflow --label 9b
+```
+
 Wyniki w `results/runs/<partia>/`: `runs.jsonl` (wiersz na przebieg), `meta.json`, `events/`, `logs/`.
 
 ## Zależności

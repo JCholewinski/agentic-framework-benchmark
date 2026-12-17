@@ -65,6 +65,38 @@ def _incomplete_reply(msgs: list[dict]) -> dict:
     return {"role": "assistant", "content": "I have no verdict."}
 
 
+def _broken_json_reply(msgs: list[dict]) -> dict:
+    """Wykonawca najpierw wysyła wywołanie narzędzia z argumentami, które nie są poprawnym JSON-em,
+    potem nieznane narzędzie, potem dobry program; Weryfikator od razu daje pass."""
+    system, last = _content(msgs[0]), msgs[-1]
+    if system.startswith("You are the Planner"):
+        return {"role": "assistant", "content": "Read a and b, print their sum."}
+    if system.startswith("You are the Executor"):
+        if len(msgs) == 2:
+            return {"role": "assistant", "content": None, "tool_calls": [{
+                "id": f"call_{next(_ids)}", "type": "function",
+                "function": {"name": "run_tests", "arguments": '{"code": "print(1)"'}}]}
+        if "not valid JSON" in _content(last):
+            return _tool_call("compile", {"code": GOOD})
+        return {"role": "assistant", "content": f"```python\n{GOOD}\n```"}
+    return {"role": "assistant", "content": json.dumps({"verdict": "pass", "feedback": ""})}
+
+
+def _flaky_model(seen: list) -> FastAPI:
+    """Pierwsze zapytanie kończy się błędem 500: przy max_retries=0 klient go nie ponawia."""
+    app = _scripted_model(seen, _repair_reply)
+
+    @app.middleware("http")
+    async def fail_first(request, call_next):
+        if request.url.path == "/v1/chat/completions" and not getattr(app.state, "failed", False):
+            app.state.failed = True
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"error": {"message": "boom"}}, status_code=500)
+        return await call_next(request)
+
+    return app
+
+
 def _scripted_model(seen: list, reply) -> FastAPI:
     app = FastAPI()
 
@@ -98,7 +130,8 @@ def env(tmp_path, request):
     cfg_path.write_text(yaml.safe_dump(base))
     cfg = load_config(cfg_path)
     seen: list = []
-    servers = [_serve(_scripted_model(seen, reply), vllm_port), _serve(create_app(cfg), proxy_port)]
+    model = _flaky_model(seen) if reply == "flaky" else _scripted_model(seen, reply)
+    servers = [_serve(model, vllm_port), _serve(create_app(cfg), proxy_port)]
     yield cfg, str(cfg_path), tmp_path / "batch", ProxyClient(cfg), seen
     for s in servers:
         s.should_exit = True
@@ -158,3 +191,33 @@ def test_explicit_workflow_limits_invalid_verdicts(env, framework):
     verifier_calls = [call["messages"] for call in seen if _content(call["messages"][0]) == ver_system]
     assert len(verifier_calls) == 2
     assert all("```python\n\n```" in _content(msgs[-1]) for msgs in verifier_calls)
+
+
+@pytest.mark.parametrize("framework", ["langgraph_explicit", "maf_workflow"])
+@pytest.mark.parametrize("env", [(_broken_json_reply, 3)], indirect=True, ids=["broken-json"])
+def test_explicit_workflow_bad_tool_calls(env, framework):
+    """Zepsuty JSON argumentów trafia do wspólnego narzędzia (ten sam komunikat w obu frameworkach),
+    nieznane narzędzie dostaje komunikat frameworka; proxy liczy oba problemy jednakowo."""
+    cfg, path, batch, proxy, seen = env
+    r = run_one(cfg, path, make_task(public=[("1 2\n", "3\n")], private=[("5 5\n", "10\n")]),
+                framework, 1, 0, batch, proxy)
+    log = (batch / "logs" / f"{r['run_id']}.log").read_text()
+    assert r["status"] == "completed", (r["error"], log)
+    assert r["correct"] and r["iterations"] == 1
+    assert r["tools"]["bad_arguments"] == 1 and r["tools"]["tool_exceptions"] == 0
+    assert r["proxy"]["tool_call_problems"] == 2
+    ex = [b["messages"] for b in seen if _content(b["messages"][0]) == EXECUTOR_SYSTEM]
+    assert [len(m) for m in ex] == [2, 4, 6]
+    assert ex[1][-1]["role"] == "tool"
+    assert _content(ex[1][-1]) == ("Error: the arguments of run_tests are not valid JSON; "
+                                   "send a JSON object with the arguments.")
+    assert ex[2][-1]["role"] == "tool" and "compile" in _content(ex[2][-1])
+
+
+@pytest.mark.parametrize("framework", ["langgraph_explicit", "maf_workflow"])
+@pytest.mark.parametrize("env", [("flaky", 3)], indirect=True, ids=["no-retries"])
+def test_explicit_workflow_no_retries(env, framework):
+    cfg, path, batch, proxy, seen = env
+    r = run_one(cfg, path, make_task(), framework, 1, 0, batch, proxy)
+    assert r["status"] != "completed"
+    assert r["proxy"]["calls"] == 1 and not seen  # błąd 500 nie został ponowiony

@@ -1,17 +1,40 @@
-"""Konfiguracja 2: jawny workflow Microsoft Agent Framework.
+"""Konfiguracja 2: Microsoft Agent Framework, workflow, orkiestracja jawna (ten sam przepływ co LangGraph).
 
-Koordynator przekazuje plan Wykonawcy, który zachowuje historię rozmowy przez cały przebieg.
-Weryfikator zaczyna nową rozmowę dla każdego zgłoszenia i odsyła uwagi do Wykonawcy po fail.
-Werdykt pass albo osiągnięcie limitu iteracji kończy workflow.
+Workflow (WorkflowBuilder, trzy executory z agentami MAF):
+
+    planner -> executor -> verifier -> koniec        (verdict pass albo limit iteracji)
+                  ^            |
+                  \\------------/                    (verdict fail: uwagi Weryfikatora jako nowa wiadomość)
+
+- planner: agent bez narzędzi (PLANNER_SYSTEM), jedno zapytanie; plan trafia do pierwszej wiadomości Wykonawcy.
+- executor: agent z narzędziami run_python i run_tests; pętlę model <-> narzędzia wykonuje MAF (function
+  invocation), aż model odpowie bez wywołania narzędzia. Ta odpowiedź to zgłoszenie programu (ctx.submission).
+  Jedna sesja (AgentSession) przez cały przebieg: poprawki widzą wcześniejsze próby.
+- verifier: agent z tymi samymi narzędziami; w każdej iteracji nowa sesja (niezależna ocena; widzi treść
+  zadania i program, nie widzi rozmowy Wykonawcy ani poprzednich werdyktów). Odpowiedź to werdykt (ctx.verdict).
+- Zgłoszenie bez bloku kodu też idzie do Weryfikatora (pusty program); to zużywa iterację.
+
+Ujednolicenie z LangGraph:
+- Limity: liczbę zapytań pilnuje proxy, czas runner. Wewnętrzne limity MAF (superkroki workflow, rundy
+  function invocation, kolejne błędy narzędzi) ustawiamy wysoko, żeby nie były osobnym, niejawnym limitem.
+- Klient OpenAI z max_retries=0 (jak ChatOpenAI w LangGraph).
+- Narzędzia: schemat z bench/tools.py podany wprost (FunctionTool z input_model=dict). MAF sprawdza wtedy
+  wymagane argumenty i typy przed wywołaniem funkcji; wyłączamy to (_PassThroughTool), żeby każde wywołanie
+  trafiało do naszej funkcji, jak w LangGraph (słownikowy schemat nie jest tam walidowany). Argumenty
+  niebędące poprawnym JSON-em MAF przekazuje jako jedyny argument `raw`; narzędzie odpowiada wtedy tym samym
+  komunikatem co w LangGraph. Nieznana nazwa narzędzia: komunikat MAF (zachowanie frameworka; proxy liczy
+  takie wywołania jednakowo we wszystkich konfiguracjach).
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Mapping
+from typing import Any
 
-from agent_framework import Content, Message, Workflow, WorkflowBuilder, WorkflowContext, executor
+from agent_framework import Agent, FunctionTool, Workflow, WorkflowBuilder, WorkflowContext, executor
 from agent_framework.openai import OpenAIChatCompletionClient
+from openai import AsyncOpenAI
 
 from bench.context import RunContext
 from bench.prompts import (
@@ -24,55 +47,51 @@ from bench.prompts import (
     verifier_system,
 )
 
-# Limit superkroków ma być wyższy od limitów roboczych egzekwowanych przez runner i proxy.
-WORKFLOW_MAX_ITERATIONS = 10_000
+HIGH_LIMIT = 10_000
 
 
-async def _tool_result(call: Content, tools: dict[str, Callable[..., str]]) -> Message:
-    if not call.call_id:
-        raise ValueError("Function call has no ID")
-    tool = tools.get(call.name or "")
-    if tool is None:
-        result = f"Error: unknown tool {call.name!r}. Available tools: {', '.join(tools)}."
-    else:
-        result = await asyncio.to_thread(tool, **(call.parse_arguments() or {}))
-    return Message("tool", [Content.from_function_result(call.call_id, result=result)])
+class _PassThroughTool(FunctionTool):
+    """FunctionTool bez walidacji argumentów: błędne argumenty obsługuje i liczy wspólne narzędzie."""
+
+    def _prepare_arguments(self, arguments: Any) -> dict[str, Any]:
+        if arguments is None:
+            return {}
+        if isinstance(arguments, Mapping):
+            return dict(arguments)
+        return super()._prepare_arguments(arguments)
+
+
+def _tools(ctx: RunContext, agent: str) -> list[FunctionTool]:
+    specs = ctx.tool_specs()
+    return [_PassThroughTool(func=fn, name=fn.__name__, description=specs[fn.__name__]["description"],
+                             input_model=specs[fn.__name__]["parameters"])
+            for fn in ctx.tools(agent)]
 
 
 def build_workflow(ctx: RunContext, client: OpenAIChatCompletionClient) -> Workflow:
-    tool_specs = [{"type": "function", "function": {"name": name, **spec}} for name, spec in ctx.tool_specs().items()]
-    executor_tools = {fn.__name__: fn for fn in ctx.tools("executor")}
-    verifier_tools = {fn.__name__: fn for fn in ctx.tools("verifier")}
-    executor_history = [Message("system", [EXECUTOR_SYSTEM])]
-    verifier_prompt = verifier_system(ctx.cfg.sandbox)
-
-    async def turn(history: list[Message], tools: dict[str, Callable[..., str]]) -> str:
-        while True:
-            response = await client.get_response(history, options={"tools": tool_specs})
-            message = response.messages[-1]
-            history.append(message)
-            calls = [content for content in message.contents if content.type == "function_call"]
-            if not calls:
-                return message.text
-            history.extend(await asyncio.gather(*(_tool_result(call, tools) for call in calls)))
+    planner_agent = Agent(client=client, instructions=PLANNER_SYSTEM, name="planner")
+    executor_agent = Agent(client=client, instructions=EXECUTOR_SYSTEM, name="executor",
+                           tools=_tools(ctx, "executor"))
+    verifier_agent = Agent(client=client, instructions=verifier_system(ctx.cfg.sandbox), name="verifier",
+                           tools=_tools(ctx, "verifier"))
+    executor_session = executor_agent.create_session()
 
     @executor
     async def planner(question: str, workflow: WorkflowContext[str]) -> None:
-        response = await client.get_response([Message("system", [PLANNER_SYSTEM]), Message("user", [question])])
-        plan = response.text
+        plan = (await planner_agent.run(question)).text
         ctx.note("plan", text=plan)
         await workflow.send_message(executor_message(ctx.task, plan))
 
     @executor(id="executor")
     async def solve(prompt: str, workflow: WorkflowContext[str]) -> None:
-        executor_history.append(Message("user", [prompt]))
-        code = ctx.submission(await turn(executor_history, executor_tools))
+        response = await executor_agent.run(prompt, session=executor_session)
+        code = ctx.submission(response.text)
         await workflow.send_message(code or "")
 
     @executor
     async def verifier(code: str, workflow: WorkflowContext[str, bool]) -> None:
-        history = [Message("system", [verifier_prompt]), Message("user", [verifier_message(ctx.task, code)])]
-        verdict = ctx.verdict(await turn(history, verifier_tools))
+        response = await verifier_agent.run(verifier_message(ctx.task, code), session=verifier_agent.create_session())
+        verdict = ctx.verdict(response.text)
         if verdict.passed or ctx.iterations >= ctx.max_iterations:
             await workflow.yield_output(True)
         else:
@@ -80,7 +99,7 @@ def build_workflow(ctx: RunContext, client: OpenAIChatCompletionClient) -> Workf
             await workflow.send_message(repair_message(feedback))
 
     return (
-        WorkflowBuilder(start_executor=planner, max_iterations=WORKFLOW_MAX_ITERATIONS, output_from=[verifier])
+        WorkflowBuilder(start_executor=planner, max_iterations=HIGH_LIMIT, output_from=[verifier])
         .add_edge(planner, solve)
         .add_edge(solve, verifier)
         .add_edge(verifier, solve)
@@ -89,14 +108,13 @@ def build_workflow(ctx: RunContext, client: OpenAIChatCompletionClient) -> Workf
 
 
 async def _run(ctx: RunContext) -> None:
-    # Wspólne narzędzia same zwracają i logują błędy argumentów. Automatyczna
-    # walidacja MAF odrzuciłaby część wywołań przed dotarciem do tych funkcji.
+    openai_client = AsyncOpenAI(base_url=ctx.base_url, api_key=ctx.api_key, max_retries=0)
     async with OpenAIChatCompletionClient(
-        model=ctx.model, base_url=ctx.base_url, api_key=ctx.api_key,
-        function_invocation_configuration={"enabled": False},
+        model=ctx.model, async_client=openai_client,
+        function_invocation_configuration={"max_iterations": HIGH_LIMIT,
+                                           "max_consecutive_errors_per_request": HIGH_LIMIT},
     ) as client:
-        workflow = build_workflow(ctx, client)
-        result = await workflow.run(planner_message(ctx.task))
+        result = await build_workflow(ctx, client).run(planner_message(ctx.task))
         if not result.get_outputs():
             raise RuntimeError("MAF workflow stopped before the Verifier reached a terminal verdict")
 

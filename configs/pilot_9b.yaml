@@ -1,0 +1,81 @@
+# Wariant pilotażu z mniejszym modelem (test 17.12.2026): czy Qwen3.5-9B daje podobne wyniki jak
+# Qwen3.8-27B (configs/pilot.yaml) w krótszym czasie. Różni się TYLKO sekcją `model` i `vllm.max_model_len`;
+# prompty, sampling, limity, piaskownica i zadania są takie same, żeby porównanie modeli było uczciwe.
+# Start: bash scripts/onstart_vastai.sh configs/pilot_9b.yaml (albo start_vllm.sh / bench.proxy z tym plikiem).
+
+model:
+  # Nazwa, pod którą vLLM serwuje model (--served-model-name); tej nazwy używają frameworki.
+  served_name: qwen3.5-9b
+  # Qwen3.8 nie ma oficjalnego mniejszego modelu (tylko 27B i duże MoE), więc najbliższy mniejszy to
+  # Qwen3.5-9B (02.2026, ta sama architektura hybrydowa qwen3_5, ten sam szablon czatu i parsery).
+  # Kwantyzacja jak w modelu 27B: int4 W4A16, grupa 128, symetryczna, wszystkie warstwy językowe
+  # (Intel AutoRound, format zgodny z GPTQ -> kernel Marlin na Ampere); ~8,3 GiB plików z częścią wizyjną.
+  # Odrzucone: Qwen3.6-35B-A3B (MoE, szybkie, ale ~23 GiB w 4 bitach, nie mieści się z KV cache na 24 GB),
+  # Qwen3.5-9B FP8 (~13 GiB: tylko ~1,3x mniej danych na token niż 27B INT4, więc mały zysk czasu).
+  hf_repo: Intel/Qwen3.5-9B-int4-AutoRound
+  # Na razie wyłączone; ostateczna decyzja po pilotażu. Wymuszane po stronie serwera
+  # (--default-chat-template-kwargs), więc jednakowe dla wszystkich frameworków.
+  enable_thinking: false
+
+vllm:
+  version: "0.34.0"             # model wymaga >= 0.17.0
+  port: 8100                    # nie 8000: na szablonach Vast.ai port 8000 zajmuje ich proxy (caddy)
+  # Mniejsze wagi zostawiają dużo więcej pamięci na KV cache, więc kontekst podnosimy do 128k (model
+  # obsługuje 262k). Przebiegi, które mieszczą się w 64k, działają tak samo jak przy 65536.
+  max_model_len: 131072
+  gpu_memory_utilization: 0.92
+  kv_cache_dtype: fp8           # ~32 KiB/token (tylko 16 z 64 warstw ma klasyczną atencję)
+  max_num_seqs: 4               # przebiegi idą po kolei; mniej sekwencji = mniej pamięci na CUDA graphs
+  language_model_only: true     # nie ładujemy części wizyjnej modelu
+  enforce_eager: false          # true, jeśli start pada z OOM przy CUDA graphs (wolniejsze generowanie)
+  tool_call_parser: qwen3_coder # w vLLM 0.34.0 qwen3_xml to alias tej samej klasy
+  reasoning_parser: qwen3
+
+generation:
+  # W pilotażu temperatura nie jest istotna; ustalamy ją przed eksperymentem głównym.
+  # Zalecenia dla trybu bez myślenia: takie same w kartach Qwen3.8 i Qwen3.5 (bez zmian względem pilot.yaml).
+  temperature: 0.7
+  top_p: 0.8
+  top_k: 20
+  presence_penalty: 1.5
+  max_tokens: 4096              # limit długości pojedynczej odpowiedzi modelu
+  seed: 0
+
+endpoints:
+  # Adresy budowane z portów (bench/config.py):
+  #   vLLM:  http://<host>:<vllm.port>/v1
+  #   proxy: http://<host>:<proxy_port>/run/<run_id>/v1  (frameworki łączą się TYLKO przez proxy)
+  host: 127.0.0.1
+  proxy_port: 8101
+  api_key: EMPTY               # vLLM nie wymaga klucza, ale klienci OpenAI chcą jakąś wartość
+
+proxy:
+  # Proxy (bench/proxy.py) w każdym zapytaniu nadpisuje sampling wartościami z sekcji `generation`
+  # (seed: seed przebiegu z runnera), liczy tokeny i czas, pilnuje limits.max_llm_calls.
+  log_bodies: true              # pełne zapytania i odpowiedzi w logu (pilotaż: analiza promptów frameworków)
+  upstream_timeout_s: 900       # limit czasu jednego zapytania do vLLM
+  log_dir: results/proxy        # <run_id>.jsonl, jeden wiersz na zapytanie
+
+limits:
+  max_iterations: 3             # iteracja = jedno przekazanie kodu Wykonawcy do Weryfikatora
+  run_timeout_s: 600            # limit czasu przebiegu (rozważamy 300 s)
+  max_llm_calls: 60             # twardy limit zapytań do modelu na przebieg; TODO: dobrać w pilotażu
+
+sandbox:
+  exec_timeout_s: 10            # limit czasu run_python (osobno dla programu i dla generatora wejścia)
+  test_timeout_s: 6             # limit czasu na jeden test (run_tests i ocena); 6 s jak w ewaluacji LiveCodeBench
+  memory_limit_mb: 1024
+  max_output_chars: 4000        # ile wyjścia programu oddajemy agentowi
+  max_file_mb: 64               # limit rozmiaru pliku zapisywanego przez program (w tym wyjścia)
+
+tasks:
+  file: data/pilot_tasks.json   # ID zadań pilotażowych (krok 3)
+  # LiveCodeBench, plik najnowszego wydania (release_v6: 175 zadań, 01-04.2025, AtCoder + LeetCode,
+  # bez Codeforces). Rewizja przypięta, żeby zbiór się nie zmienił w trakcie badania.
+  dataset: livecodebench/code_generation_lite
+  revision: 0fe84c3912ea0c4d4a78037083943e8f0c4dd505
+  data_file: test6.jsonl        # ~134 MB
+  cache_dir: data/cache         # poza repo (.gitignore)
+
+output:
+  results_dir: results
