@@ -61,6 +61,7 @@ class RunState:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_tokens: int = 0
+    reasoning_chars: int = 0  # długość myślenia (pole reasoning), wliczonego w completion_tokens
     llm_time_s: float = 0.0
     http_errors: int = 0
     context_overflow: bool = False
@@ -94,6 +95,7 @@ class CallRecord:
     cached_tokens: int | None = None
     finish_reason: str | None = None
     content_chars: int = 0
+    reasoning_chars: int = 0
     tool_calls: list[dict] = field(default_factory=list)
     unparsed_tool_call: bool = False
     context_overflow: bool = False
@@ -242,18 +244,23 @@ class Proxy:
             rec.cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
         if message:
             content = message.get("content") or ""
+            reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
             rec.content_chars = len(content)
+            rec.reasoning_chars = len(reasoning)
             for tc in message.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 problems = check_tool_call(fn.get("name"), fn.get("arguments"), tools)
                 rec.tool_calls.append({"name": fn.get("name"), "ok": not problems, "problems": problems})
-            rec.unparsed_tool_call = not rec.tool_calls and any(m in content for m in UNPARSED_TOOL_MARKS)
+            # Także wywołanie wpisane w myślenie: parser narzędzi vLLM go nie widzi, więc przepada.
+            rec.unparsed_tool_call = not rec.tool_calls and any(m in content or m in reasoning
+                                                                for m in UNPARSED_TOOL_MARKS)
         if self.cfg.proxy.log_bodies:
             rec.request = body
             rec.response = message
         state.prompt_tokens += rec.prompt_tokens or 0
         state.completion_tokens += rec.completion_tokens or 0
         state.cached_tokens += rec.cached_tokens or 0
+        state.reasoning_chars += rec.reasoning_chars
         state.llm_time_s += rec.latency_s
         state.http_errors += rec.status_code >= 400
         state.context_overflow |= rec.context_overflow

@@ -23,6 +23,17 @@ class FakeVllm:
         if body["messages"][0]["content"] == "too long":
             return httpx.Response(400, json={"error": {"message": "This model's maximum context length is 65536 tokens"}})
         usage = {"prompt_tokens": 100, "completion_tokens": 20, "prompt_tokens_details": {"cached_tokens": 64}}
+        if body["messages"][0]["content"] == "think":  # myślenie z wywołaniem narzędzia wpisanym w reasoning
+            reasoning = "Let me test it. <tool_call><function=run_python>"
+            if not body.get("stream"):
+                return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "",
+                                      "reasoning": reasoning}, "finish_reason": "stop"}], "usage": usage})
+            events = [{"choices": [{"index": 0, "delta": {"role": "assistant", "reasoning": reasoning[:9]}}]},
+                      {"choices": [{"index": 0, "delta": {"reasoning": reasoning[9:]}}]},
+                      {"choices": [{"index": 0, "delta": {"content": "Done."}, "finish_reason": "stop"}]},
+                      {"choices": [], "usage": usage}]
+            sse = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+            return httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream"})
         call = {"id": "c1", "type": "function", "function": {"name": "run_python", "arguments": '{"code": "print(1)"}'}}
         if not body.get("stream"):
             return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": None,
@@ -99,6 +110,20 @@ def test_proxy_end_to_end(cfg):
     assert recs[1]["tool_calls"][0]["problems"] == ["unknown_arg:x"]
     assert recs[1]["ttft_s"] is not None and recs[1]["finish_reason"] == "tool_calls"
     assert recs[2]["context_overflow"] and recs[2]["status_code"] == 400
+
+
+def test_proxy_records_reasoning(cfg):
+    # Myślenie (pole reasoning) liczone osobno; wywołanie narzędzia wpisane w myślenie = nierozpoznane.
+    with TestClient(create_app(cfg, transport=httpx.MockTransport(FakeVllm()))) as client:
+        client.post("/admin/runs/r2", json={"seed": 1})
+        assert chat(client, "r2", content="think").status_code == 200
+        assert chat(client, "r2", content="think", stream=True).status_code == 200
+        s = client.post("/admin/runs/r2/close").json()
+    recs = records(cfg, "r2")
+    n = len("Let me test it. <tool_call><function=run_python>")
+    assert [r["reasoning_chars"] for r in recs] == [n, n] and s["reasoning_chars"] == 2 * n
+    assert [r["unparsed_tool_call"] for r in recs] == [True, True] and s["unparsed_tool_calls"] == 2
+    assert recs[1]["response"]["content"] == "Done." and recs[1]["content_chars"] == 5
 
 
 def test_close_cancels_inflight_request(cfg):

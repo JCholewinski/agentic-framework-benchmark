@@ -3,7 +3,8 @@
     uv run python scripts/check_vllm.py configs/pilot.yaml --vllm-log logs/vllm_<data>.log
 
 Sprawdza (każdy test --reps razy, bo pojedyncza próba niewiele mówi):
-  thinking_off   odpowiedź bez bloku <think> i bez reasoning_content (myślenie wyłączone na serwerze)
+  thinking       myślenie zgodne z configiem (model.enable_thinking): włączone = treść bez <think> i
+                 niepuste reasoning; wyłączone = bez <think> i bez reasoning
   tool_call      model wywołuje narzędzie z poprawnym JSON-em argumentów i używa wyniku narzędzia
   json_plain     werdykt JSON tylko z instrukcji w prompcie (tak będą odpowiadać agenci)
   json_schema    werdykt JSON z response_format (structured outputs vLLM)
@@ -64,6 +65,10 @@ class Checker:
         self.sampling = {"temperature": g.temperature, "top_p": g.top_p, "presence_penalty": g.presence_penalty, "seed": g.seed}
         self.extra = {"top_k": g.top_k}
 
+    def _short(self, n: int) -> int | None:
+        # Krótki limit odpowiedzi tylko bez myślenia; z myśleniem limit z configu (myślenie się w nim mieści).
+        return None if self.cfg.model.enable_thinking else n
+
     def chat(self, messages, max_tokens: int | None = None, **kw):
         t0 = time.perf_counter()
         r = self.client.chat.completions.create(
@@ -84,11 +89,13 @@ class Checker:
 
     # --- testy: każdy zwraca dict z kluczem "ok" ---------------------------------------------
 
-    def thinking_off(self):
-        r, dt = self.chat([{"role": "user", "content": "What is 17 * 23? Answer with the number only."}], max_tokens=256)
+    def thinking(self):
+        r, dt = self.chat([{"role": "user", "content": "What is 17 * 23? Answer with the number only."}],
+                          max_tokens=self._short(256))
         m = r.choices[0].message
         content = m.content or ""
-        return {"ok": "<think>" not in content and not self._reasoning(m) and "391" in content,
+        mode_ok = bool(self._reasoning(m)) == self.cfg.model.enable_thinking
+        return {"ok": "<think>" not in content and mode_ok and "391" in content,
                 "content": content[:200], "reasoning_chars": len(self._reasoning(m)), "s": dt, **self._usage(r)}
 
     def tool_call(self):
@@ -117,7 +124,7 @@ class Checker:
 
     def json_plain(self):
         prompt = VERDICT_TASK + ('Respond ONLY with a JSON object: {"verdict": "pass" | "fail", "feedback": "..."}')
-        r, dt = self.chat([{"role": "user", "content": prompt}], max_tokens=512)
+        r, dt = self.chat([{"role": "user", "content": prompt}], max_tokens=self._short(512))
         content = (r.choices[0].message.content or "").strip()
         strict = _parse_verdict(content)
         fenced = strict or _parse_verdict(re.sub(r"^```(?:json)?\s*|\s*```$", "", content))
@@ -126,7 +133,7 @@ class Checker:
 
     def json_schema(self):
         r, dt = self.chat(
-            [{"role": "user", "content": VERDICT_TASK + "Give your verdict."}], max_tokens=512,
+            [{"role": "user", "content": VERDICT_TASK + "Give your verdict."}], max_tokens=self._short(512),
             response_format={"type": "json_schema", "json_schema": {"name": "verdict", "schema": VERDICT_SCHEMA}},
         )
         content = r.choices[0].message.content or ""
@@ -140,10 +147,12 @@ class Checker:
         return unit * int(target_tokens / per_unit)
 
     def long_context(self):
-        target = int(0.9 * self.cfg.vllm.max_model_len) - 64
+        # vLLM odrzuca zapytanie, gdy prompt + max_tokens > max_model_len, więc z myśleniem prompt jest krótszy.
+        out = self._short(16) or self.cfg.generation.max_tokens
+        target = int(0.9 * (self.cfg.vllm.max_model_len - out)) - 64
         prompt = ("Remember: the secret code is 4817.\n" + self._filler(target) +
                   "\nWhat is the secret code? Answer with the number only.")
-        r, dt = self.chat([{"role": "user", "content": prompt}], max_tokens=16)
+        r, dt = self.chat([{"role": "user", "content": prompt}], max_tokens=out)
         content = r.choices[0].message.content or ""
         return {"ok": "4817" in content, "content": content[:100], "s": dt, **self._usage(r)}
 
@@ -200,7 +209,7 @@ def main() -> None:
         "tests": {},
     }
 
-    tests = [("thinking_off", a.reps), ("tool_call", a.reps), ("json_plain", a.reps), ("json_schema", a.reps)]
+    tests = [("thinking", a.reps), ("tool_call", a.reps), ("json_plain", a.reps), ("json_schema", a.reps)]
     if not a.skip_long:
         tests += [("long_context", 1), ("overflow", 1)]
     for name, reps in tests:

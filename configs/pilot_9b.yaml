@@ -13,9 +13,10 @@ model:
   # Odrzucone: Qwen3.6-35B-A3B (MoE, szybkie, ale ~23 GiB w 4 bitach, nie mieści się z KV cache na 24 GB),
   # Qwen3.5-9B FP8 (~13 GiB: tylko ~1,3x mniej danych na token niż 27B INT4, więc mały zysk czasu).
   hf_repo: Intel/Qwen3.5-9B-int4-AutoRound
-  # Na razie wyłączone; ostateczna decyzja po pilotażu. Wymuszane po stronie serwera
-  # (--default-chat-template-kwargs), więc jednakowe dla wszystkich frameworków.
-  enable_thinking: false
+  # Włączone 18.12.2026 (pilotaż bez myślenia: model rozumował w treści odpowiedzi i nie dochodził do kodu).
+  # Wymuszane po stronie serwera (--default-chat-template-kwargs), więc jednakowe dla wszystkich frameworków.
+  # Myślenie trafia do pola `reasoning`, którego frameworki nie dołączają do treści ani do historii rozmowy.
+  enable_thinking: true
 
 vllm:
   version: "0.34.0"             # model wymaga >= 0.17.0
@@ -33,12 +34,14 @@ vllm:
 
 generation:
   # W pilotażu temperatura nie jest istotna; ustalamy ją przed eksperymentem głównym.
-  # Zalecenia dla trybu bez myślenia: takie same w kartach Qwen3.8 i Qwen3.5 (bez zmian względem pilot.yaml).
-  temperature: 0.7
-  top_p: 0.8
+  # Tymczasowo: zalecenia Qwen3.8 dla trybu myślenia, jak w pilot.yaml (karta Qwen3.5-9B: te same top_p,
+  # top_k i presence_penalty, temperatura 0.6 dla zadań programistycznych).
+  temperature: 1.0
+  top_p: 0.95
   top_k: 20
-  presence_penalty: 1.5
-  max_tokens: 4096              # limit długości pojedynczej odpowiedzi modelu
+  presence_penalty: 0.0
+  # Limit długości pojedynczej odpowiedzi, razem z myśleniem (reasoning); taki sam jak w pilot.yaml.
+  max_tokens: 16384
   seed: 0
 
 endpoints:
