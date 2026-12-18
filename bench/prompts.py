@@ -45,6 +45,18 @@ Verifier
       `feedback` werdyktu. Zdania o verdict='fail' / verdict='pass' bez zmian.
   V5  "When done, output DONE." -> "When done, reply with only the JSON verdict: {...}"  Werdykt w JSON.
 
+Konfiguracje delegowane (CrewAI hierarchical, MAF magentic)
+------------------------------------------------------------
+Rolę Koordynatora pełni wbudowany menedżer frameworka z wbudowanymi promptami (tego nie wyrównujemy;
+CLAUDE.md, ryzyka). Wykonawca i Weryfikator mają te same prompty ról co wyżej. Dodane przez nas:
+  D1  EXECUTOR_DESCRIPTION, VERIFIER_DESCRIPTION: jednozdaniowe opisy ról dla menedżera (frameworki ich
+      wymagają: CrewAI `goal`, MAF `description`), streszczenie promptów ról.
+  D2  manager_task(): zadanie dla menedżera = bloki LiveCodeBench (Question, Format) + `### Team process`,
+      czyli nasza architektura w kilku zdaniach (kto pisze, kto sprawdza, program bez zmian do Weryfikatora,
+      poprawka po `fail`, limit weryfikacji, odpowiedź końcowa = program Wykonawcy).
+  D3  MANAGER_EXPECTED_OUTPUT: wymagane przez CrewAI `expected_output` zadania (to samo co ostatnie
+      zdanie D2).
+
 Wiadomości (user) budujemy z bloków LiveCodeBench; dodane przez nas są tylko nagłówki
 `### Plan from the Planner`, `### Program from the Executor`, `### Feedback from the Verifier`
 i jedno zdanie polecenia w wiadomości do Weryfikatora i w wiadomości z poprawką.
@@ -148,4 +160,33 @@ def repair_message(feedback: str) -> str:
     return (
         f"### Feedback from the Verifier:\n{feedback.strip()}\n\n"
         "The Verifier rejected your program. Fix it.\n\n" + LCB_ANSWER
+    )
+
+
+# --- Konfiguracje delegowane (D1-D3 w docstringu) ------------------------------------------------------
+
+EXECUTOR_DESCRIPTION = (
+    "Writes the Python program for the task, checks it on the example tests with the run_python and run_tests "
+    "tools, and fixes it using the Verifier's feedback."
+)
+
+VERIFIER_DESCRIPTION = (
+    "Independently checks a program with the run_python and run_tests tools and replies with a JSON verdict "
+    "(pass or fail, with feedback); does not write or fix programs."
+)
+
+MANAGER_EXPECTED_OUTPUT = "The Executor's last program, unchanged, in the format given in the task."
+
+
+def manager_task(task: AgentTask, max_iterations: int) -> str:
+    return (
+        question_block(task) + format_block(task)
+        + "### Team process:\n"
+        "You coordinate the Executor and the Verifier. Plan the solution and give the Executor the task and "
+        "your plan. The Executor writes the program and checks it on the examples. Send the Executor's program "
+        "to the Verifier unchanged; the Verifier replies with a JSON verdict. If the verdict is \"fail\", send "
+        "the Verifier's feedback to the Executor to fix the program, then send the fixed program to the "
+        f"Verifier again; at most {max_iterations} verifications in total. The task is finished when the "
+        "Verifier passes the program. Your final answer is the Executor's last program, unchanged, in the "
+        "format given above.\n"
     )
