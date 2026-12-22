@@ -54,6 +54,11 @@ CLAUDE.md, ryzyka). Wykonawca i Weryfikator mają te same prompty ról co wyżej
   D2  manager_task(): zadanie dla menedżera = bloki LiveCodeBench (Question, Format) + `### Team process`,
       czyli nasza architektura w kilku zdaniach (kto pisze, kto sprawdza, program bez zmian do Weryfikatora,
       poprawka po `fail`, limit weryfikacji, odpowiedź końcowa = program Wykonawcy).
+      Doprecyzowane 22.12.2026 po pilotażu 9B, jednakowo dla obu frameworków (ta sama architektura, bez
+      zmian wbudowanych promptów): krótki plan i zakaz pisania programu przez menedżera (menedżer CrewAI
+      rozwiązywał zadanie sam, aż do ucięcia odpowiedzi); pełny kod w wiadomości do Weryfikatora (menedżer
+      CrewAI prosił o sprawdzenie programu, którego nie dołączył); Weryfikator obowiązkowy (wbudowany prompt
+      planu w magentic mówi "there is no requirement to involve all team members", więc go pomijał).
   D3  MANAGER_EXPECTED_OUTPUT: wymagane przez CrewAI `expected_output` zadania (to samo co ostatnie
       zdanie D2).
 
@@ -182,11 +187,13 @@ def manager_task(task: AgentTask, max_iterations: int) -> str:
     return (
         question_block(task) + format_block(task)
         + "### Team process:\n"
-        "You coordinate the Executor and the Verifier. Plan the solution and give the Executor the task and "
-        "your plan. The Executor writes the program and checks it on the examples. Send the Executor's program "
-        "to the Verifier unchanged; the Verifier replies with a JSON verdict. If the verdict is \"fail\", send "
+        "You coordinate the Executor and the Verifier. Make a short plan and give the Executor the task and "
+        "your plan; do not write the program yourself. The Executor writes the program and checks it on the "
+        "examples. Send the Executor's program to the Verifier unchanged, with its full code in the message; "
+        "the Verifier replies with a JSON verdict. If the verdict is \"fail\", send "
         "the Verifier's feedback to the Executor to fix the program, then send the fixed program to the "
         f"Verifier again; at most {max_iterations} verifications in total. The task is finished when the "
-        "Verifier passes the program. Your final answer is the Executor's last program, unchanged, in the "
+        "Verifier passes the program. The Verifier is required for every task: do not finish before it has "
+        "checked the Executor's latest program, even if the example tests pass. Your final answer is the Executor's last program, unchanged, in the "
         "format given above.\n"
     )

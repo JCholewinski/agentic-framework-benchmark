@@ -8,7 +8,8 @@ mechanizmem swojego frameworka (CrewAI: Agent.execute_task, MAF: middleware agen
   program końcowy (ctx.final), bo program końcowy zawsze pochodzi od Wykonawcy (CLAUDE.md), także gdy
   menedżer w odpowiedzi końcowej przepisze go albo zmieni. Przy przekroczeniu czasu runner ma ostatni.
 - Weryfikator zaczyna turę: zgłoszenie (ctx.submission) = program, który Weryfikator dostał, czyli ostatni
-  blok kodu w tym, co widzi (bez bloku z formatem odpowiedzi z treści zadania). Pole `agent` mówi, skąd
+  blok kodu w tym, co widzi, który jest programem (menedżer dokleja też bloki z przykładowym wejściem i
+  wyjściem; bez bloku z formatem odpowiedzi z treści zadania). Pole `agent` mówi, skąd
   program: `executor` (dokładnie program Wykonawcy), `manager` (inny kod, np. zmieniony przez menedżera),
   `none` (Weryfikator nie dostał programu; zgłoszenie bez kodu, jak w orkiestracji jawnej).
 - Weryfikator skończył turę: werdykt (ctx.verdict); jedna tura Weryfikatora = jedna iteracja.
@@ -54,6 +55,8 @@ class DelegationMonitor:
         self._executor_programs: set[str] = set()
         starter = (ctx.task.starter_code or "").strip()
         self._format_blocks = {PLACEHOLDER, starter} - {""}
+        # Po czym poznać program (a nie np. przykładowe wyjście) wśród bloków kodu w wiadomości menedżera.
+        self._program_marks = ("class Solution",) if starter else ("input(", "stdin", "open(0")
 
     # --- Wykonawca ------------------------------------------------------------------------------
     def executor_done(self, text: str | None) -> str | None:
@@ -67,8 +70,14 @@ class DelegationMonitor:
 
     # --- Weryfikator ----------------------------------------------------------------------------
     def program_in(self, text: str | None) -> str | None:
-        blocks = [b for b in code_blocks(text) if b.strip() and b.strip() not in self._format_blocks]
+        blocks = [b for b in code_blocks(text) if self._is_program(b)]
         return blocks[-1] if blocks else None
+
+    def _is_program(self, block: str) -> bool:
+        code = block.strip()
+        if not code or code in self._format_blocks:
+            return False
+        return code in self._executor_programs or any(m in code for m in self._program_marks)
 
     def verifier_start(self, visible: str | None, *, log_text: str | None = None) -> str | None:
         """visible: wszystko, co Weryfikator widzi w tej turze (do odczytu programu); log_text: do logu."""

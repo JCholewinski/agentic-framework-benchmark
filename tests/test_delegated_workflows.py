@@ -237,7 +237,11 @@ def test_monitor_program_sources(tmp_path):
     assert m.executor_done(f"Here:\n```python\n{BAD}\n```\nand\n```python\n{GOOD}\n```") == GOOD
     assert m.verifier_start(statement + f"```python\n{GOOD}\n```") == GOOD
     assert m.verifier_start(f"```python\n{GOOD}\nprint(1)\n```") is not None
+    # Przykładowe wejście i wyjście po programie to nie program; sam opis bez kodu = brak programu.
+    samples = "Input:\n```\n4 3\n```\nExpected output:\n```\n12\n15\n```\n"
+    assert m.verifier_start(f"Verify:\n```python\n{GOOD}\n```\n{samples}") == GOOD
+    assert m.verifier_start(f"Run the Executor's code on:\n{samples}") is None
     subs = [e for e in EventLog.read(tmp_path / "ev.jsonl") if e["kind"] == "submission"]
-    assert [s["agent"] for s in subs] == ["none", "executor", "manager"]
+    assert [s["agent"] for s in subs] == ["none", "executor", "manager", "executor", "none"]
     finals = [e for e in EventLog.read(tmp_path / "ev.jsonl") if e["kind"] == "final"]
     assert [f["code"] for f in finals] == [GOOD]

@@ -63,11 +63,14 @@ proxy:
 limits:
   max_iterations: 3             # iteracja = jedno przekazanie kodu Wykonawcy do Weryfikatora
   run_timeout_s: 600            # limit czasu przebiegu (rozważamy 300 s)
-  max_llm_calls: 60             # twardy limit zapytań do modelu na przebieg; TODO: dobrać w pilotażu
+  # Twardy limit zapytań do modelu na przebieg. Do 22.12.2026: 60; podniesiony razem z limitem narzędzi, bo jedna
+  # iteracja z pełnymi turami Wykonawcy i Weryfikatora to już ~53 zapytania.
+  max_llm_calls: 80
   # Limit wywołań narzędzi przez jednego agenta w jednej turze (Wykonawca: do zgłoszenia programu,
   # Weryfikator: do werdyktu). Ponad limit narzędzie nie uruchamia kodu, tylko prosi o odpowiedź.
   # Pilotaż 9B: pętle po 50-60 wywołań run_python wyczerpywały limit zapytań.
-  max_tool_calls_per_turn: 15
+  # Zakończone tury miały do 21 wywołań, a pętle od 28, stąd 25.
+  max_tool_calls_per_turn: 25
 
 sandbox:
   exec_timeout_s: 10            # limit czasu run_python (osobno dla programu i dla generatora wejścia)
