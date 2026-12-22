@@ -13,10 +13,10 @@ model:
   # Odrzucone: Qwen3.6-35B-A3B (MoE, szybkie, ale ~23 GiB w 4 bitach, nie mieści się z KV cache na 24 GB),
   # Qwen3.5-9B FP8 (~13 GiB: tylko ~1,3x mniej danych na token niż 27B INT4, więc mały zysk czasu).
   hf_repo: Intel/Qwen3.5-9B-int4-AutoRound
-  # Włączone 18.12.2026 (pilotaż bez myślenia: model rozumował w treści odpowiedzi i nie dochodził do kodu).
-  # Wymuszane po stronie serwera (--default-chat-template-kwargs), więc jednakowe dla wszystkich frameworków.
-  # Myślenie trafia do pola `reasoning`, którego frameworki nie dołączają do treści ani do historii rozmowy.
-  enable_thinking: true
+  # Wyłączone (decyzja 18.12.2026 po pilotażu z myśleniem: poprawność bez poprawy, przebiegi ~2x dłuższe,
+  # 7 z 16 timeoutów). Wymuszane po stronie serwera (--default-chat-template-kwargs),
+  # więc jednakowe dla wszystkich frameworków.
+  enable_thinking: false
 
 vllm:
   version: "0.34.0"             # model wymaga >= 0.17.0
@@ -34,14 +34,15 @@ vllm:
 
 generation:
   # W pilotażu temperatura nie jest istotna; ustalamy ją przed eksperymentem głównym.
-  # Tymczasowo: zalecenia Qwen3.8 dla trybu myślenia, jak w pilot.yaml (karta Qwen3.5-9B: te same top_p,
-  # top_k i presence_penalty, temperatura 0.6 dla zadań programistycznych).
-  temperature: 1.0
-  top_p: 0.95
+  # Tymczasowo: zalecenia Qwen3.8 dla trybu bez myślenia (karta modelu; w karcie Qwen3.5-9B takie same).
+  temperature: 0.7
+  top_p: 0.8
   top_k: 20
-  presence_penalty: 0.0
-  # Limit długości pojedynczej odpowiedzi, razem z myśleniem (reasoning); taki sam jak w pilot.yaml.
-  max_tokens: 16384
+  presence_penalty: 1.5
+  # Limit długości pojedynczej odpowiedzi. Przy 4096 (pilotaż 9B) model ucinał odpowiedzi na trudniejszych
+  # zadaniach, zanim doszedł do kodu. vLLM odrzuca zapytanie, gdy prompt + max_tokens > max_model_len,
+  # więc dla 27B (65536) zostaje ~57k na prompt.
+  max_tokens: 8192
   seed: 0
 
 endpoints:
@@ -63,6 +64,10 @@ limits:
   max_iterations: 3             # iteracja = jedno przekazanie kodu Wykonawcy do Weryfikatora
   run_timeout_s: 600            # limit czasu przebiegu (rozważamy 300 s)
   max_llm_calls: 60             # twardy limit zapytań do modelu na przebieg; TODO: dobrać w pilotażu
+  # Limit wywołań narzędzi przez jednego agenta w jednej turze (Wykonawca: do zgłoszenia programu,
+  # Weryfikator: do werdyktu). Ponad limit narzędzie nie uruchamia kodu, tylko prosi o odpowiedź.
+  # Pilotaż 9B: pętle po 50-60 wywołań run_python wyczerpywały limit zapytań.
+  max_tool_calls_per_turn: 15
 
 sandbox:
   exec_timeout_s: 10            # limit czasu run_python (osobno dla programu i dla generatora wejścia)

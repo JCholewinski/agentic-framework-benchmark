@@ -61,6 +61,7 @@ class LimitsCfg(_Strict):
     max_iterations: int
     run_timeout_s: int
     max_llm_calls: int
+    max_tool_calls_per_turn: int
 
 
 class SandboxCfg(_Strict):

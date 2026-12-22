@@ -36,7 +36,7 @@ from pathlib import Path
 from bench.config import Config
 from bench.parsing import Verdict, extract_code, parse_verdict
 from bench.tasks import AgentTask
-from bench.tools import ToolCallRecord, ToolLog, make_tools, tool_specs
+from bench.tools import ToolBudget, ToolCallRecord, ToolLog, make_tools, tool_specs
 
 
 class EventLog:
@@ -88,13 +88,14 @@ class RunContext:
         self.model = cfg.model.served_name
         self.max_iterations = cfg.limits.max_iterations
         self.tool_log = _LoggedTools(events)
+        self.tool_budget = ToolBudget(cfg.limits.max_tool_calls_per_turn)
         self._lock = threading.Lock()
         self._submissions = 0
         self._verdicts = 0
 
     # --- narzędzia ------------------------------------------------------------------------------
     def tools(self, agent: str) -> list[Callable[..., str]]:
-        return make_tools(self.task, self.cfg.sandbox, self.tool_log, agent)
+        return make_tools(self.task, self.cfg.sandbox, self.tool_log, agent, self.tool_budget)
 
     def tool_specs(self) -> dict[str, dict]:
         return tool_specs(self.task, self.cfg.sandbox)
@@ -107,6 +108,7 @@ class RunContext:
     def submission(self, text: str | None = None, *, code: str | None = None, agent: str = "executor") -> str | None:
         if code is None:
             code = extract_code(text)
+        self.tool_budget.reset("executor")  # koniec tury Wykonawcy
         with self._lock:
             self._submissions += 1
             n = self._submissions
@@ -116,6 +118,7 @@ class RunContext:
 
     def verdict(self, text: str | None) -> Verdict:
         v = parse_verdict(text)
+        self.tool_budget.reset("verifier")  # koniec tury Weryfikatora
         with self._lock:
             self._verdicts += 1
             n, sub = self._verdicts, self._submissions
@@ -125,6 +128,7 @@ class RunContext:
     def final(self, text: str | None = None, *, code: str | None = None) -> str | None:
         if code is None:
             code = extract_code(text)
+        self.tool_budget.reset("executor")  # koniec tury Wykonawcy (orkiestracja delegowana)
         self.events.write("final", code=code)
         return code
 

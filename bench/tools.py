@@ -1,10 +1,15 @@
 """Narzędzia agentów: `run_python` i `run_tests`. Te same we wszystkich frameworkach.
 
-`make_tools(task, cfg, log, agent)` zwraca zwykłe funkcje Pythona (z adnotacjami typów i docstringiem),
+`make_tools(task, cfg, log, agent, budget)` zwraca zwykłe funkcje Pythona (z adnotacjami typów i docstringiem),
 które każdy framework opakowuje po swojemu. Nazwy, opisy i schemat argumentów są tu w jednym miejscu
 (`TOOL_SPECS`), więc model widzi wszędzie to samo. Każde wywołanie trafia do `ToolLog` (metryki przebiegu).
 
 Narzędzia nie widzą ukrytych testów: dostają `AgentTask`, w którym ich nie ma.
+
+Limit wywołań na turę (`ToolBudget`, `limits.max_tool_calls_per_turn`): ponad limit narzędzie nie uruchamia
+kodu, tylko odpowiada komunikatem z prośbą o odpowiedź (wpis `call_limit`). Licznik agenta zeruje się na
+końcu jego tury (RunContext: zgłoszenie programu / program Wykonawcy, werdykt Weryfikatora), więc działa
+jednakowo we wszystkich frameworkach, bez ich ustawień.
 """
 
 from __future__ import annotations
@@ -75,9 +80,32 @@ class ToolCallRecord:
     tool: str
     started_at: float  # time.time()
     duration_s: float
-    status: str  # ok | bad_arguments | tool_exception
+    status: str  # ok | bad_arguments | tool_exception | call_limit
     code_chars: int
     detail: dict = field(default_factory=dict)
+
+
+class ToolBudget:
+    """Liczba wywołań narzędzi przez każdego agenta w bieżącej turze (wątkobezpieczne)."""
+
+    def __init__(self, per_turn: int) -> None:
+        self.per_turn = per_turn
+        self._lock = threading.Lock()
+        self._used: dict[str, int] = {}
+
+    def take(self, agent: str) -> bool:
+        """Zlicza wywołanie; False, gdy przekracza limit tury."""
+        with self._lock:
+            self._used[agent] = self._used.get(agent, 0) + 1
+            return self._used[agent] <= self.per_turn
+
+    def reset(self, agent: str) -> None:
+        with self._lock:
+            self._used[agent] = 0
+
+
+CALL_LIMIT_MSG = ("Error: tool call limit reached ({limit} calls in this turn); the tool was not run. "
+                  "Do not call tools again in this turn: give your answer now.")
 
 
 class ToolLog:
@@ -116,13 +144,20 @@ def _show(text: str, limit: int) -> str:
     return text if "\n" not in text.strip() else "\n" + text
 
 
-def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> list[Callable[..., str]]:
+def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str,
+               budget: ToolBudget | None = None) -> list[Callable[..., str]]:
     specs = tool_specs(task, cfg)
     per_field = max(200, cfg.max_output_chars // 4)
 
     def _record(tool: str, start: float, status: str, code: object, **detail) -> None:
         log.add(ToolCallRecord(agent, tool, start, time.time() - start, status,
                                len(code) if isinstance(code, str) else 0, detail))
+
+    def _over_limit(tool: str, start: float, code: object) -> str | None:
+        if budget is None or budget.take(agent):
+            return None
+        _record(tool, start, "call_limit", code)
+        return CALL_LIMIT_MSG.format(limit=budget.per_turn)
 
     def _unexpected(tool: str, start: float, code: object, unexpected: dict) -> str:
         if code is None and set(unexpected) == {RAW_ARGUMENTS} and isinstance(unexpected[RAW_ARGUMENTS], str):
@@ -134,6 +169,8 @@ def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> li
 
     def run_python(code: str | None = None, stdin: str = "", stdin_generator: str = "", **unexpected) -> str:
         start = time.time()
+        if (limited := _over_limit("run_python", start, code)) is not None:
+            return limited
         if unexpected:
             return _unexpected("run_python", start, code, unexpected)
         if not isinstance(code, str) or not code.strip():
@@ -158,6 +195,8 @@ def make_tools(task: AgentTask, cfg: SandboxCfg, log: ToolLog, agent: str) -> li
 
     def run_tests(code: str | None = None, **unexpected) -> str:
         start = time.time()
+        if (limited := _over_limit("run_tests", start, code)) is not None:
+            return limited
         if unexpected:
             return _unexpected("run_tests", start, code, unexpected)
         if not isinstance(code, str) or not code.strip():

@@ -64,3 +64,27 @@ def test_run_tests_functional(cfg):
     assert "1/1 passed" in ok
     bad = run_tests("class Solution:\n    def add(self, a, b):\n        return a - b")
     assert "your output: -1" in bad
+
+
+def test_tool_budget_per_turn(cfg, tmp_path):
+    # Ponad limit tury narzędzie nie uruchamia kodu; licznik agenta zeruje się na końcu jego tury.
+    from bench.context import EventLog, RunContext
+
+    ctx = RunContext(TASK.for_agents(), cfg, "r", 1, EventLog(tmp_path / "ev.jsonl"))
+    limit = cfg.limits.max_tool_calls_per_turn
+    run_python, run_tests = ctx.tools("executor")
+    (verify_python, _) = ctx.tools("verifier")
+    for _ in range(limit):
+        assert "status: ok" in run_python("print(1)")
+    blocked = run_tests("print(int(input()) * 2)")
+    assert "tool call limit reached" in blocked and "Example tests" not in blocked
+    assert "status: ok" in verify_python("print(1)")  # osobny licznik dla każdego agenta
+    ctx.submission(code="print(1)")  # koniec tury Wykonawcy
+    assert "status: ok" in run_python("print(1)")
+    for _ in range(limit - 1):  # jedno wywołanie Weryfikatora już było
+        assert "status: ok" in verify_python("print(1)")
+    assert "tool call limit reached" in verify_python("print(1)")
+    ctx.verdict('{"verdict": "fail", "feedback": "x"}')  # koniec tury Weryfikatora
+    assert "status: ok" in verify_python("print(1)")
+    statuses = [r.status for r in ctx.tool_log.records]
+    assert statuses.count("call_limit") == 2

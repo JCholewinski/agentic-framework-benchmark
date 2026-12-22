@@ -294,6 +294,7 @@ def summarize(events: list[dict], task: Task, cfg: Config) -> dict:
             "calls": len(tools), "by_agent_tool": by_agent_tool, "results": results,
             "bad_arguments": sum(t["status"] == "bad_arguments" for t in tools),
             "tool_exceptions": sum(t["status"] == "tool_exception" for t in tools),
+            "tool_call_limit": sum(t["status"] == "call_limit" for t in tools),
         },
     }
 
